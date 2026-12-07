@@ -1,0 +1,33 @@
+# Cloudflare Worker for the storefront. `shopa deploy` (or `npm run deploy`) uses this.
+name = "shopa"
+main = "src/store/index.ts"
+compatibility_date = "2025-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+SHOP_NAME = "Unprompted"
+CURRENCY = "AUD"
+# PUBLIC_URL = "https://unprompted.clothing"
+POD_AUTO_CONFIRM = "false"     # "true" = paid orders go straight to print (charges your Printful wallet)
+# EMAIL_FROM = "Unprompted <orders@unprompted.clothing>"
+# OWNER_EMAIL = "you@example.com"
+
+# Secrets (wrangler secret put NAME): ADMIN_TOKEN, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET,
+# PRINTFUL_TOKEN, PRINTFUL_STORE_ID, PRINTFUL_WEBHOOK_SECRET, RESEND_API_KEY
+
+[[d1_databases]]
+binding = "DB"
+database_name = "shopa"
+database_id = "00000000-0000-0000-0000-000000000000"   # `shopa setup` fills this in
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "MEDIA"
+bucket_name = "shopa-media"
+
+[triggers]
+crons = ["*/30 * * * *"]
+
+# [[routes]]
+# pattern = "unprompted.clothing"
+# custom_domain = true

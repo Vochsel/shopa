@@ -1,0 +1,23 @@
+{
+  "shop": "Unprompted",
+  "storeUrl": "http://localhost:8787",
+  "models": [
+    "anthropic/claude-sonnet-5-5",
+    "openai-codex/gpt-6.2-sol",
+    "openai/gpt-6.2-sol",
+    "google/gemini-pro-latest"
+  ],
+  "thinking": "medium",
+  "imageModel": "",
+  "autonomy": "assist",
+  "budget": { "maxPerAction": 5000, "maxPerDay": 10000 },
+  "alwaysAsk": [],
+  "routines": [
+    { "name": "ops", "every": "1h", "prompt": "Follow the daily-ops skill. Keep it short if nothing needs doing." },
+    { "name": "growth", "every": "1d", "prompt": "Follow the growth-loop skill." },
+    { "name": "review", "every": "7d", "prompt": "Follow the weekly-review skill." }
+  ],
+  "skillDirs": [],
+  "mcpServers": {},
+  "brief": "BUSINESS.md"
+}

@@ -1,0 +1,33 @@
+{
+  "name": "shopa",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A minimal AI harness that runs a small online business end to end: storefront on Cloudflare, Stripe payments, print-on-demand fulfilment, and an agent for marketing and ops.",
+  "type": "module",
+  "bin": {
+    "shopa": "./bin/shopa.js"
+  },
+  "engines": {
+    "node": ">=22.6"
+  },
+  "scripts": {
+    "shopa": "node --experimental-strip-types --no-warnings=ExperimentalWarning src/harness/cli.ts",
+    "test": "node --experimental-strip-types --no-warnings=ExperimentalWarning --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "dev": "wrangler dev",
+    "db:migrate:local": "wrangler d1 migrations apply shopa --local",
+    "db:migrate": "wrangler d1 migrations apply shopa --remote",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "@earendil-works/pi-agent-core": "^1.8.0",
+    "@earendil-works/pi-ai": "^1.8.0",
+    "@earendil-works/pi-mcp": "^1.8.0",
+    "@earendil-works/pi-schema": "^1.8.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0",
+    "wrangler": "^4.171.0"
+  }
+}

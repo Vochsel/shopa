@@ -1,0 +1,11 @@
+node_modules
+.wrangler
+.dev.vars
+.env
+.env.*
+!.env.example
+.shopa/
+auth.json
+dist
+*.log
+.shopa-setup.log
