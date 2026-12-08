@@ -19,10 +19,19 @@ export interface ImportReport {
 
 const ADMIN_VERSION = "2025-10";
 
+// Shopify storefront JSON endpoints rate-limit bursts with 429 + Retry-After (often 60s).
 async function getJson(f: typeof fetch, url: string, headers: Record<string, string> = {}) {
-  const res = await f(url, { headers: { Accept: "application/json", "User-Agent": "shopa-migrate", ...headers } });
-  if (!res.ok) throw new Error(`${url}: ${res.status}`);
-  return res.json() as Promise<any>;
+  for (let attempt = 0; ; attempt++) {
+    const res = await f(url, { headers: { Accept: "application/json", "User-Agent": "shopa-migrate", ...headers } });
+    if ((res.status === 429 || res.status >= 500) && attempt < 8) {
+      await res.body?.cancel();
+      const wait = Math.min(Number(res.headers.get("retry-after")) || 60, 2 ** attempt);
+      await new Promise((r) => setTimeout(r, wait * 1000));
+      continue;
+    }
+    if (!res.ok) throw new Error(`${url}: ${res.status}`);
+    return res.json() as Promise<any>;
+  }
 }
 
 export async function importShopify(

@@ -211,8 +211,8 @@ test("Shopify + Printful migration keeps handles, prices, images and print files
     if (url.host === "old.test" && url.pathname === "/products.json") return Response.json(url.searchParams.get("page") === "1" ? shopify : { products: [] });
     if (url.host === "old.test" && url.pathname === "/collections.json") return Response.json({ collections: [{ handle: "tees", title: "Tees", body_html: "" }, { handle: "all", title: "All" }] });
     if (url.host === "old.test" && url.pathname === "/collections/tees/products.json") return Response.json({ products: [{ handle: "meat-proxy-old-english-heavy-tee" }] });
-    if (url.host === "api.printful.com" && url.pathname === "/store/products") return Response.json({ code: 200, result: url.searchParams.get("offset") === "0" ? [{ id: 1, name: "Meat Proxy Tee" }] : [] });
-    if (url.host === "api.printful.com" && url.pathname === "/store/products/1")
+    if (url.host === "api.printful.com" && url.pathname === "/sync/products") return Response.json({ code: 200, result: url.searchParams.get("offset") === "0" ? [{ id: 1, name: "Meat Proxy Tee" }] : [] });
+    if (url.host === "api.printful.com" && url.pathname === "/sync/products/1")
       return Response.json({
         code: 200,
         result: {
