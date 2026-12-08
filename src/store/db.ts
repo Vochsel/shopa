@@ -17,9 +17,24 @@ export interface Product {
   position: number;
   created_at: string;
   updated_at: string;
+  size_guide: SizeGuide[] | null;
   variants: Variant[];
   images: Image[];
 }
+/**
+ * One size table. `match` is an option value (e.g. "Heavyweight tee") the table belongs to, so a
+ * product mixing blanks shows the right one. Garments have rows of measurements per size in cm
+ * and inches; one-size items (caps, totes) have `text` instead.
+ */
+export interface SizeGuide {
+  title: string;
+  match?: string;
+  sizes?: string[];
+  rows?: { label: string; cm: string[]; in: string[] }[];
+  text?: { cm: string; in: string };
+  note?: string;
+}
+
 export interface Variant {
   id: string;
   product_id: string;
@@ -39,6 +54,8 @@ export interface Variant {
   pod_files: { type?: string; url: string }[];
   pod_options: { id: string; value: unknown }[];
   source: string | null;
+  /** ISO countries this variant can ship to; null = anywhere the shop ships. */
+  ship_countries: string[] | null;
 }
 export interface Image {
   id: string;
@@ -62,7 +79,26 @@ export async function run(db: D1Like, sql: string, ...params: unknown[]) {
 }
 
 function hydrateVariant(v: any): Variant {
-  return { ...v, pod_files: parseJson(v.pod_files, []), pod_options: parseJson(v.pod_options, []) };
+  return { ...v, pod_files: parseJson(v.pod_files, []), pod_options: parseJson(v.pod_options, []), ship_countries: v.ship_countries ? parseJson(v.ship_countries, null) : null };
+}
+
+/** Keep only well-formed size tables (they're agent-written and rendered on the storefront). */
+export function cleanSizeGuide(raw: unknown): SizeGuide[] | null {
+  if (raw == null) return null;
+  const list = (Array.isArray(raw) ? raw : [raw]).slice(0, 6);
+  const str = (v: unknown, n = 80) => String(v ?? "").slice(0, n);
+  const out: SizeGuide[] = [];
+  for (const g of list as any[]) {
+    if (!g || typeof g !== "object") continue;
+    const sizes = Array.isArray(g.sizes) ? g.sizes.slice(0, 12).map((x: unknown) => str(x, 12)) : undefined;
+    const rows = Array.isArray(g.rows)
+      ? g.rows.slice(0, 8).map((r: any) => ({ label: str(r?.label, 40), cm: (Array.isArray(r?.cm) ? r.cm : []).slice(0, 12).map((x: unknown) => str(x, 12)), in: (Array.isArray(r?.in) ? r.in : []).slice(0, 12).map((x: unknown) => str(x, 12)) }))
+      : undefined;
+    const text = g.text && typeof g.text === "object" ? { cm: str(g.text.cm, 300), in: str(g.text.in, 300) } : undefined;
+    if (!(sizes && rows?.length) && !text) continue;
+    out.push({ title: str(g.title || "Size guide", 60), ...(g.match ? { match: str(g.match, 60) } : {}), ...(sizes ? { sizes } : {}), ...(rows ? { rows } : {}), ...(text ? { text } : {}), ...(g.note ? { note: str(g.note, 300) } : {}) });
+  }
+  return out.length ? out : null;
 }
 
 export async function loadProducts(db: D1Like, where = "status = 'active'", ...params: unknown[]): Promise<Product[]> {
@@ -74,6 +110,7 @@ export async function loadProducts(db: D1Like, where = "status = 'active'", ...p
   const images = await all<Image>(db, `SELECT * FROM images WHERE product_id IN (${marks}) ORDER BY position`, ...ids);
   return rows.map((r) => ({
     ...r,
+    size_guide: r.size_guide ? cleanSizeGuide(parseJson(r.size_guide, null)) : null,
     tags: parseJson(r.tags, []),
     options: parseJson(r.options, []),
     variants: variants.filter((v) => v.product_id === r.id).map(hydrateVariant),
@@ -123,7 +160,22 @@ export interface ShopSettings {
   locale: string;
   tagline: string;
   announcement: string;
-  theme: { bg: string; fg: string; muted: string; accent: string; font: string; headingFont: string };
+  theme: {
+    bg: string;
+    fg: string;
+    muted: string;
+    /** Hairlines and input borders. */
+    line: string;
+    /** Background behind product photos. */
+    tile: string;
+    font: string;
+    headingFont: string;
+    newsletterPrompt?: string;
+    accent?: string;
+  };
+  /** Header logo and favicon: /media/... paths or https URLs. */
+  logo?: string;
+  favicon?: string;
   shipping: ShippingRate[];
   automaticTax: boolean;
   /** Owner's decision that the shop isn't registered for GST/VAT, so no tax is charged. */
@@ -131,7 +183,16 @@ export interface ShopSettings {
   social: Record<string, string>;
   nav: { title: string; url: string }[];
   footerNav: { title: string; url: string }[];
-  home: { heroTitle: string; heroText: string; heroImage?: string; featuredCollection?: string };
+  home: {
+    heroTitle: string;
+    heroText: string;
+    heroImage?: string;
+    featuredCollection?: string;
+    ctaLabel?: string;
+    gridTitle?: string;
+    /** Up to three short selling points under the hero. */
+    features?: { title: string; text: string }[];
+  };
   analytics?: { plausibleDomain?: string; metaPixelId?: string; googleTagId?: string };
 }
 
@@ -144,7 +205,18 @@ export async function shopSettings(env: Env): Promise<ShopSettings> {
     locale: s.locale ?? "en-AU",
     tagline: s.tagline ?? "",
     announcement: s.announcement ?? "",
-    theme: { bg: "#f6f4ef", fg: "#111111", muted: "#6b6b6b", accent: "#111111", font: "ui-sans-serif, system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif", headingFont: "ui-sans-serif, system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif", ...(s.theme ?? {}) },
+    theme: {
+      bg: "#f5f4f0",
+      fg: "#111111",
+      muted: "#77756f",
+      line: "#dcdad3",
+      tile: "#ebe9e3",
+      font: "'Geist', ui-sans-serif, system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif",
+      headingFont: "'Instrument Serif', 'Iowan Old Style', Georgia, serif",
+      ...(s.theme ?? {}),
+    },
+    logo: s.logo,
+    favicon: s.favicon,
     shipping: s.shipping ?? [{ id: "standard", name: "Standard shipping", amount: 1000, countries: ["*"], min_days: 5, max_days: 12 }],
     automaticTax: s.automaticTax ?? false,
     taxExempt: s.taxExempt ?? false,

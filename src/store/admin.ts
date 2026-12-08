@@ -1,9 +1,10 @@
 // Admin JSON API (used by the agent harness) and a small owner dashboard at /admin.
 import { Stripe, timingSafeEqual } from "../lib/stripe.ts";
 import { safeFetch } from "../lib/safe-fetch.ts";
+import { isShippableCountry } from "../lib/countries.ts";
 import { Printful } from "../lib/printful.ts";
 import { esc, formatMoney, id, parseJson, safeUrl, sanitizeHtml, slugify } from "../lib/util.ts";
-import { all, first, getSetting, loadProduct, loadProducts, logEvent, run, setSetting, shopSettings } from "./db.ts";
+import { all, cleanSizeGuide, first, getSetting, loadProduct, loadProducts, logEvent, run, setSetting, shopSettings } from "./db.ts";
 import type { Env } from "./env.ts";
 import { fulfilOrder } from "./commerce.ts";
 import { healthChecks } from "./health.ts";
@@ -54,6 +55,13 @@ const sameJson = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.
 
 const PRODUCT_FIELDS = ["handle", "title", "description_html", "product_type", "vendor", "status", "seo_title", "seo_description", "source", "position"] as const;
 
+function shipCountries(raw: unknown): string | null {
+  if (raw == null) return null;
+  const list = (Array.isArray(raw) ? raw : []).map((c) => String(c).toUpperCase()).filter(isShippableCountry);
+  if (!list.length) throw new Error("ship_countries must list ISO country codes we can ship to (or be null for everywhere)");
+  return JSON.stringify([...new Set(list)]);
+}
+
 export async function upsertProduct(env: Env, body: any) {
   const db = env.DB;
   const existing = body.id ? await first(db, "SELECT * FROM products WHERE id = ?", body.id) : body.handle ? await first(db, "SELECT * FROM products WHERE handle = ?", body.handle) : null;
@@ -64,8 +72,8 @@ export async function upsertProduct(env: Env, body: any) {
     if (!body.title) throw new Error("title is required");
     await run(
       db,
-      `INSERT INTO products (id, handle, title, description_html, product_type, vendor, tags, options, status, seo_title, seo_description, source, position)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO products (id, handle, title, description_html, product_type, vendor, tags, options, status, seo_title, seo_description, source, position, size_guide)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       pid,
       handle,
       body.title,
@@ -79,6 +87,7 @@ export async function upsertProduct(env: Env, body: any) {
       body.seo_description ?? null,
       body.source ?? null,
       body.position ?? 0,
+      body.size_guide ? JSON.stringify(cleanSizeGuide(body.size_guide)) : null,
     );
   } else {
     const sets: string[] = [];
@@ -87,6 +96,7 @@ export async function upsertProduct(env: Env, body: any) {
     if (body.handle && body.handle !== existing.handle) (sets.push("handle = ?"), vals.push(body.handle));
     if (body.tags) (sets.push("tags = ?"), vals.push(JSON.stringify(body.tags)));
     if (body.options) (sets.push("options = ?"), vals.push(JSON.stringify(body.options)));
+    if (body.size_guide !== undefined) (sets.push("size_guide = ?"), vals.push(body.size_guide === null ? null : JSON.stringify(cleanSizeGuide(body.size_guide))));
     if (sets.length) await run(db, `UPDATE products SET ${sets.join(", ")}, updated_at = ${now} WHERE id = ?`, ...vals, pid);
     if (body.handle && body.handle !== existing.handle) {
       await run(db, "INSERT OR REPLACE INTO redirects (from_path, to_path) VALUES (?, ?)", `/products/${existing.handle}`, `/products/${body.handle}`);
@@ -120,20 +130,21 @@ export async function upsertProduct(env: Env, body: any) {
         v.pod_files ? JSON.stringify(v.pod_files) : (match?.pod_files ?? "[]"),
         v.pod_options ? JSON.stringify(v.pod_options) : (match?.pod_options ?? "[]"),
         v.source ?? match?.source ?? null,
+        v.ship_countries !== undefined ? shipCountries(v.ship_countries) : (match?.ship_countries ?? null),
       ];
       if (row[2] == null) throw new Error(`variant ${title} needs a price (minor units)`);
       if (match) {
         await run(
           db,
-          `UPDATE variants SET title=?, sku=?, price=?, compare_at_price=?, option1=?, option2=?, option3=?, position=?, available=?, weight_grams=?, image_id=?, pod_provider=?, pod_variant_id=?, pod_files=?, pod_options=?, source=? WHERE id = ?`,
+          `UPDATE variants SET title=?, sku=?, price=?, compare_at_price=?, option1=?, option2=?, option3=?, position=?, available=?, weight_grams=?, image_id=?, pod_provider=?, pod_variant_id=?, pod_files=?, pod_options=?, source=?, ship_countries=? WHERE id = ?`,
           ...row,
           vid,
         );
       } else {
         await run(
           db,
-          `INSERT INTO variants (title, sku, price, compare_at_price, option1, option2, option3, position, available, weight_grams, image_id, pod_provider, pod_variant_id, pod_files, pod_options, source, id, product_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO variants (title, sku, price, compare_at_price, option1, option2, option3, position, available, weight_grams, image_id, pod_provider, pod_variant_id, pod_files, pod_options, source, ship_countries, id, product_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           ...row,
           vid,
           pid,

@@ -17,6 +17,7 @@ const variant = obj({
   pod_provider: opt(oneOf(["printful"])),
   pod_variant_id: opt(str({ description: "Print-on-demand catalog variant id" })),
   pod_files: opt(arr(obj({ type: opt(str({ description: "placement, e.g. default/front/back" })), url: str() }), { description: "Print files" })),
+  ship_countries: opt(arr(str(), { description: 'Only ship this variant to these ISO countries (e.g. ["AU","NZ"] for an AU-printed blank). Omit for everywhere.' })),
 });
 
 export function storeTools({ store }: ToolContext) {
@@ -83,6 +84,12 @@ export function storeTools({ store }: ToolContext) {
         status: opt(oneOf(["draft", "active", "archived"])),
         seo_title: opt(str()),
         seo_description: opt(str()),
+        size_guide: opt(
+          unknown({
+            description:
+              'Size tables shown on the product page: [{title, match?: option value it belongs to (e.g. "Heavyweight tee"), sizes: ["S","M",...], rows: [{label:"Chest (flat)", cm:[...], in:[...]}], note?}] or, for one-size items, [{title, text:{cm, in}}]. Use the blank maker\'s official measurements (printful_product).',
+          }),
+        ),
         variants: opt(arr(variant)),
       }),
       summarize: (p) => `Save product ${p.title ?? p.handle ?? p.id}`,

@@ -6,7 +6,7 @@ import { all, first, loadProduct, loadProducts, publicProduct, shopSettings, run
 import { PRIVATE_PREFIX, servePodFile } from "./podfiles.ts";
 import type { Env } from "./env.ts";
 import { confirmSubscription, subscribe, unsubscribe } from "./marketing.ts";
-import { cartPage, homePage, layout, mediaUrl, notFound, productGrid, productJsonLd, productPage, richPage } from "./render.ts";
+import { cartPage, collectionPage, homePage, layout, mediaUrl, notFound, productGrid, productJsonLd, productPage, richPage } from "./render.ts";
 
 const htmlRes = (body: string, status = 200, extra: Record<string, string> = {}) =>
   new Response(body, { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=60", ...extra } });
@@ -107,7 +107,8 @@ export async function handle(req: Request, env: Env): Promise<Response> {
   if (path === "/") {
     const featured = shop.home.featuredCollection ? await first(env.DB, "SELECT * FROM collections WHERE handle = ?", shop.home.featuredCollection) : null;
     const products = featured ? await collectionProducts(env, featured) : await loadProducts(env.DB);
-    return page({ title: shop.name, canonical: "/", image: products[0]?.images[0] ? mediaUrl(products[0].images[0].r2_key) : undefined }, homePage(shop, products.slice(0, 24)));
+    const cols = await all(env.DB, "SELECT handle, title FROM collections WHERE published = 1 ORDER BY position");
+    return page({ title: shop.name, canonical: "/", image: products[0]?.images[0] ? mediaUrl(products[0].images[0].r2_key) : undefined }, homePage(shop, products.slice(0, 24), cols));
   }
   let mt: RegExpMatchArray | null;
   if ((mt = path.match(/^\/collections\/[^/]+\/products\/([^/]+)$/))) return Response.redirect(`${base}/products/${mt[1]}${url.search}`, 301);
@@ -125,7 +126,8 @@ export async function handle(req: Request, env: Env): Promise<Response> {
     const c = mt[1] === "all" ? { handle: "all", title: "All products", description_html: "" } : await first(env.DB, "SELECT * FROM collections WHERE handle = ? AND published = 1", mt[1]);
     if (c) {
       const products = await collectionProducts(env, c);
-      return page({ title: c.seo_title || c.title, description: c.seo_description ?? stripHtml(c.description_html ?? "").slice(0, 160), canonical: `/collections/${c.handle}` }, `<h1>${esc(c.title)}</h1><div class="rte">${sanitizeHtml(c.description_html ?? "")}</div>${productGrid(products, shop)}`);
+      const cols = await all(env.DB, "SELECT handle, title FROM collections WHERE published = 1 ORDER BY position");
+      return page({ title: c.seo_title || c.title, description: c.seo_description ?? stripHtml(c.description_html ?? "").slice(0, 160), canonical: `/collections/${c.handle}` }, collectionPage(c, products, shop, cols));
     }
   }
   if (path === "/collections") {
@@ -160,7 +162,7 @@ export async function handle(req: Request, env: Env): Promise<Response> {
   if (path === "/search") {
     const q = (url.searchParams.get("q") ?? "").trim().toLowerCase();
     const products = q ? (await loadProducts(env.DB)).filter((p) => `${p.title} ${p.product_type} ${p.tags.join(" ")} ${stripHtml(p.description_html)}`.toLowerCase().includes(q)) : [];
-    return page({ title: "Search", noindex: true }, `<h1>Search</h1><form><input name="q" value="${esc(q)}" placeholder="Search products"> <button class="btn">Search</button></form>${q ? productGrid(products, shop) : ""}`);
+    return page({ title: "Search", noindex: true }, `<div class="pagehd"><h1>Search</h1></div><form class="search" role="search"><input name="q" value="${esc(q)}" placeholder="Search" aria-label="Search products" autofocus> <button class="btn">Search</button></form>${q ? productGrid(products, shop) : ""}`);
   }
   // Redirect table (migration leftovers, renamed handles), then 404.
   const r = await first(env.DB, "SELECT to_path FROM redirects WHERE from_path = ?", path);
