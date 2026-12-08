@@ -5,10 +5,13 @@ import { baseUrl, cartQuote, createCheckout, cron, handlePrintfulWebhook, handle
 import { all, first, loadProduct, loadProducts, publicProduct, shopSettings, run } from "./db.ts";
 import { PRIVATE_PREFIX, servePodFile } from "./podfiles.ts";
 import type { Env } from "./env.ts";
+import { confirmSubscription, subscribe, unsubscribe } from "./marketing.ts";
 import { cartPage, homePage, layout, mediaUrl, notFound, productGrid, productJsonLd, productPage, richPage } from "./render.ts";
 
 const htmlRes = (body: string, status = 200, extra: Record<string, string> = {}) =>
   new Response(body, { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=60", ...extra } });
+
+const CONSENT_POSTS = new Set(["/unsubscribe", "/subscribe/confirm", "/api/subscribe"]);
 
 export async function handle(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url);
@@ -37,11 +40,18 @@ export async function handle(req: Request, env: Env): Promise<Response> {
     if (!obj) return new Response("not found", { status: 404 });
     return new Response(obj.body, { headers: { "content-type": obj.httpMetadata?.contentType ?? "application/octet-stream", "cache-control": "public, max-age=31536000, immutable" } });
   }
-  if (m !== "GET" && m !== "HEAD") return new Response("method not allowed", { status: 405 });
+  if (m !== "GET" && m !== "HEAD" && !CONSENT_POSTS.has(path)) return new Response("method not allowed", { status: 405 });
 
   const shop = await shopSettings(env);
   const base = baseUrl(env, req);
   const page = (meta: Parameters<typeof layout>[2], body: string, status = 200) => htmlRes(layout(shop, base, meta, body), status);
+  const simplePage = (title: string, body: string, status = 200) => page({ title, noindex: true }, body, status);
+
+  // --- email consent (POST allowed: one-click unsubscribe, signup, confirmation) ---
+  if (path === "/unsubscribe") return unsubscribe(env, req, url, simplePage);
+  if (path === "/subscribe/confirm") return confirmSubscription(env, req, url, simplePage);
+  if (path === "/api/subscribe" && m === "POST") return subscribe(env, req, base, shop.name);
+  if (m !== "GET" && m !== "HEAD") return new Response("method not allowed", { status: 405 });
 
   // --- feeds & SEO ---
   if (path === "/robots.txt") return new Response(`User-agent: *\nDisallow: /admin\nDisallow: /api/\nDisallow: /cart\nSitemap: ${base}/sitemap.xml\n`, { headers: { "content-type": "text/plain" } });
@@ -110,8 +120,11 @@ export async function handle(req: Request, env: Env): Promise<Response> {
   }
   if (path === "/cart") return page({ title: "Cart", noindex: true }, cartPage(shop));
   if (path === "/checkout/success") {
+    // Fire the Purchase conversion (Meta pixel / Google tag) once per order, deduped by order id.
+    const sid = url.searchParams.get("session_id");
+    const o = sid ? await first(env.DB, "SELECT id, total, currency, livemode FROM orders WHERE stripe_session_id = ?", sid) : null;
     return page(
-      { title: "Thank you", noindex: true },
+      { title: "Thank you", noindex: true, purchase: o && o.livemode !== 0 ? { id: o.id, value: o.total, currency: o.currency } : undefined },
       `<section class="hero"><h1>Thank you!</h1><p>Your order is confirmed. A receipt is on its way to your inbox, and we'll email tracking when it ships.</p><p><a href="/">Back to the shop</a></p></section><script>localStorage.removeItem("cart");cart.badge()</script>`,
     );
   }
@@ -120,14 +133,6 @@ export async function handle(req: Request, env: Env): Promise<Response> {
     const products = q ? (await loadProducts(env.DB)).filter((p) => `${p.title} ${p.product_type} ${p.tags.join(" ")} ${stripHtml(p.description_html)}`.toLowerCase().includes(q)) : [];
     return page({ title: "Search", noindex: true }, `<h1>Search</h1><form><input name="q" value="${esc(q)}" placeholder="Search products"> <button class="btn">Search</button></form>${q ? productGrid(products, shop) : ""}`);
   }
-  if (path === "/unsubscribe") {
-    const email = (url.searchParams.get("e") ?? "").toLowerCase();
-    const token = url.searchParams.get("t") ?? "";
-    const c = await first(env.DB, "SELECT unsubscribe_token FROM customers WHERE email = ?", email);
-    if (c && c.unsubscribe_token && c.unsubscribe_token === token) await run(env.DB, "UPDATE customers SET accepts_marketing = 0 WHERE email = ?", email);
-    return page({ title: "Unsubscribed", noindex: true }, `<section class="hero"><h1>You're unsubscribed</h1><p>You won't get marketing emails from us any more.</p></section>`);
-  }
-
   // Redirect table (migration leftovers, renamed handles), then 404.
   const r = await first(env.DB, "SELECT to_path FROM redirects WHERE from_path = ?", path);
   if (r) return Response.redirect(r.to_path.startsWith("http") ? r.to_path : `${base}${r.to_path}`, 301);

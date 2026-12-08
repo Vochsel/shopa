@@ -367,7 +367,8 @@ export async function adminApi(env: Env, req: Request, path: string, role: Role 
             await run(
               db,
               `INSERT INTO customers (email, name, accepts_marketing, orders_count, total_spent, country, source, unsubscribe_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(email) DO UPDATE SET name = COALESCE(excluded.name, name), accepts_marketing = excluded.accepts_marketing,
+               ON CONFLICT(email) DO UPDATE SET name = COALESCE(excluded.name, name),
+                 accepts_marketing = CASE WHEN customers.unsubscribed_at IS NOT NULL THEN 0 ELSE excluded.accepts_marketing END,
                  orders_count = MAX(orders_count, excluded.orders_count), total_spent = MAX(total_spent, excluded.total_spent)`,
               String(c.email).toLowerCase(),
               c.name ?? null,
