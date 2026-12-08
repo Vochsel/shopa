@@ -7,6 +7,7 @@ import { esc, formatMoney, fromMinor, id, parseJson } from "../lib/util.ts";
 import { all, first, logEvent, ratesForCountry, run, shopSettings, type ShopSettings } from "./db.ts";
 import type { Env } from "./env.ts";
 import { claimWebhook, forgetWebhook, FULFILLABLE, transition } from "./orders.ts";
+import { healthAlert, healthChecks } from "./health.ts";
 import { resolvePodFiles } from "./podfiles.ts";
 import { mediaUrl } from "./render.ts";
 
@@ -522,6 +523,11 @@ export async function cron(env: Env) {
         console.error("printful sync", o.id, e?.message);
       }
     }
+  }
+  try {
+    await healthAlert(env, await healthChecks(env), (subject, html) => alertOwner(env, subject, html));
+  } catch (e: any) {
+    console.error("health sweep", e?.message);
   }
 }
 

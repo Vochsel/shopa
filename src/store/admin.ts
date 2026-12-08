@@ -5,6 +5,7 @@ import { esc, formatMoney, id, parseJson, safeUrl, sanitizeHtml, slugify } from 
 import { all, first, getSetting, loadProduct, loadProducts, logEvent, run, setSetting, shopSettings } from "./db.ts";
 import type { Env } from "./env.ts";
 import { fulfilOrder } from "./commerce.ts";
+import { healthChecks } from "./health.ts";
 import { MANUAL_TRANSITIONS, REVENUE_STATUSES, transition, type OrderStatus } from "./orders.ts";
 
 // Revenue counts every order the customer has paid for, net of refunds (refunded ones net to ~0).
@@ -200,6 +201,8 @@ export async function adminApi(env: Env, req: Request, path: string, role: Role 
 
   try {
     switch (seg[0]) {
+      case "health":
+        return json({ problems: await healthChecks(env) });
       case "summary": {
         const sales = (days: number) =>
           first(db, `SELECT COUNT(*) AS orders, COALESCE(SUM(total - refunded_total),0) AS revenue, COALESCE(SUM(refunded_total),0) AS refunded, COALESCE(SUM(pod_cost),0) AS pod_cost FROM orders WHERE status IN (${REVENUE_SQL}) AND COALESCE(livemode, 1) = 1 AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now',?)`, `-${days} days`);
@@ -218,6 +221,7 @@ export async function adminApi(env: Env, req: Request, path: string, role: Role 
             email: !!(env.RESEND_API_KEY && env.EMAIL_FROM),
             pod_auto_confirm: env.POD_AUTO_CONFIRM === "true",
           },
+          health: await healthChecks(env),
         });
       }
       case "products": {
