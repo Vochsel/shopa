@@ -11,6 +11,16 @@ import { cartPage, homePage, layout, mediaUrl, notFound, productGrid, productJso
 const htmlRes = (body: string, status = 200, extra: Record<string, string> = {}) =>
   new Response(body, { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=60", ...extra } });
 
+/** For an external uptime monitor: is the Worker up and the database answering? No details. */
+async function healthz(env: Env): Promise<Response> {
+  try {
+    await first(env.DB, "SELECT 1 AS ok");
+    return Response.json({ ok: true }, { headers: { "cache-control": "no-store" } });
+  } catch {
+    return Response.json({ ok: false }, { status: 503, headers: { "cache-control": "no-store" } });
+  }
+}
+
 const CONSENT_POSTS = new Set(["/unsubscribe", "/subscribe/confirm", "/api/subscribe"]);
 
 /**
@@ -38,6 +48,7 @@ export async function handle(req: Request, env: Env): Promise<Response> {
   const m = req.method;
 
   // --- machine endpoints ---
+  if (path === "/healthz") return healthz(env);
   if (path === "/webhooks/stripe" && m === "POST") return handleStripeWebhook(env, req);
   if (path.startsWith("/webhooks/printful/") && m === "POST") return handlePrintfulWebhook(env, req, path.split("/")[3] ?? "");
   if (path.startsWith("/pod-files/") && m === "GET") return servePodFile(env, path.slice("/pod-files/".length), url);

@@ -105,3 +105,5 @@ skills/         built-in playbooks
 migrations/     D1 schema
 test/           node:test suites (D1 on node:sqlite, R2 in memory, faked Stripe/Printful/Resend/Shopify, pi's faux model)
 ```
+
+Monitoring, alerts, backups and restore: [docs/OPERATIONS.md](docs/OPERATIONS.md).
