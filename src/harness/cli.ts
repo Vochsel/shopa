@@ -104,7 +104,9 @@ async function main() {
       case "status": {
         const m = await pickModel(models, model ? [model] : loaded.config.models).then((x) => `${x.provider}/${x.id}`, (e) => `none (${e.message.split("\n")[0]})`);
         console.log(`model: ${m}\nlogins: ${(await creds.list()).map((c) => `${c.providerId} (${c.type})`).join(", ") || "none (env API keys only)"}\nautonomy: ${loaded.config.autonomy}\nstore: ${store.baseUrl}`);
-        console.log(JSON.stringify(await store.get("/summary"), null, 2));
+        const summary: any = await store.get("/summary");
+        console.log(JSON.stringify(summary, null, 2));
+        for (const p of summary.health ?? []) console.log(`${p.severity === "urgent" ? "✗" : "⚠"} ${p.message}`);
         break;
       }
       case "run": {

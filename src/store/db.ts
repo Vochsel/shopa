@@ -112,7 +112,9 @@ export interface ShippingRate {
   countries: string[]; // ISO-2, or ["*"] for rest of world
   min_days?: number;
   max_days?: number;
-  free_over?: number; // free shipping when subtotal >= this
+  free_over?: number; // free shipping when the subtotal after discounts >= this
+  /** Charge Printful's STANDARD rate for the cart instead of `amount` (which stays the fallback). */
+  from_printful?: { markup_pct?: number; add?: number; round_to?: number };
 }
 
 export interface ShopSettings {
@@ -124,6 +126,8 @@ export interface ShopSettings {
   theme: { bg: string; fg: string; muted: string; accent: string; font: string; headingFont: string };
   shipping: ShippingRate[];
   automaticTax: boolean;
+  /** Owner's decision that the shop isn't registered for GST/VAT, so no tax is charged. */
+  taxExempt?: boolean;
   social: Record<string, string>;
   nav: { title: string; url: string }[];
   footerNav: { title: string; url: string }[];
@@ -143,6 +147,7 @@ export async function shopSettings(env: Env): Promise<ShopSettings> {
     theme: { bg: "#f6f4ef", fg: "#111111", muted: "#6b6b6b", accent: "#111111", font: "ui-sans-serif, system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif", headingFont: "ui-sans-serif, system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif", ...(s.theme ?? {}) },
     shipping: s.shipping ?? [{ id: "standard", name: "Standard shipping", amount: 1000, countries: ["*"], min_days: 5, max_days: 12 }],
     automaticTax: s.automaticTax ?? false,
+    taxExempt: s.taxExempt ?? false,
     social: s.social ?? {},
     nav: s.nav ?? [
       { title: "Shop", url: "/collections/all" },

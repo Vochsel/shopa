@@ -1,7 +1,8 @@
 // Server-rendered storefront. Plain HTML + a little inline JS for the cart.
 // URL shapes mirror Shopify's (/products/x, /collections/x, /pages/x, /blogs/news/x)
 // so a migrated store keeps its links and search rankings.
-import { esc, formatMoney, safeUrl, stripHtml, sanitizeHtml } from "../lib/util.ts";
+import { esc, formatMoney, fromMinor, minorUnits, safeUrl, stripHtml, sanitizeHtml } from "../lib/util.ts";
+import { isShippableCountry, SHIPPABLE_COUNTRIES } from "../lib/countries.ts";
 
 /** Settings URLs are agent-editable: only relative or http(s)/mailto/tel ever reach an href. */
 const href = (u: unknown) => esc(safeUrl(u) ?? "#");
@@ -33,7 +34,7 @@ function trackingTags(a: NonNullable<ShopSettings["analytics"]>, meta: PageMeta)
   const pixel = /^\d{5,20}$/.test(String(a.metaPixelId ?? "")) ? String(a.metaPixelId) : null;
   const gtag = /^(G|AW|GT)-[A-Z0-9]{4,20}$/i.test(String(a.googleTagId ?? "")) ? String(a.googleTagId) : null;
   const p = meta.purchase;
-  const value = p ? (p.value / 100).toFixed(2) : "";
+  const value = p ? fromMinor(p.value, p.currency) : "";
   const js = (v: unknown) => JSON.stringify(v).replace(/</g, "\\u003c");
   let out = "";
   if (pixel) {
@@ -169,7 +170,7 @@ export function productJsonLd(p: Product, shop: ShopSettings, baseUrl: string) {
     offers: p.variants.map((v) => ({
       "@type": "Offer",
       sku: v.sku ?? v.id,
-      price: (v.price / 100).toFixed(2),
+      price: fromMinor(v.price, shop.currency),
       priceCurrency: shop.currency,
       availability: v.available ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
       url: abs(baseUrl, `/products/${p.handle}?variant=${v.id}`),
@@ -184,6 +185,7 @@ export function productPage(p: Product, shop: ShopSettings): string {
     images: p.images.map((i) => ({ id: i.id, url: mediaUrl(i.r2_key) })),
     currency: shop.currency,
     locale: shop.locale,
+    digits: minorUnits(shop.currency),
   };
   const opts = p.options
     .map((name, i) => {
@@ -206,7 +208,7 @@ export function productPage(p: Product, shop: ShopSettings): string {
 </div>
 <script>
 (()=>{const P=${JSON.stringify(data).replace(/</g, "\\u003c")};
-const fmt=m=>new Intl.NumberFormat(P.locale,{style:"currency",currency:P.currency,currencyDisplay:"narrowSymbol"}).format(m/100);
+const fmt=m=>new Intl.NumberFormat(P.locale,{style:"currency",currency:P.currency,currencyDisplay:"narrowSymbol"}).format(m/10**P.digits);
 const sel=P.variants.length===1?[...P.variants[0].options]:P.options.map(()=>null);
 const q=new URLSearchParams(location.search).get("variant");const pre=P.variants.find(v=>v.id===q);if(pre)pre.options.forEach((o,i)=>sel[i]=o);
 const add=document.querySelector("[data-add]");
@@ -222,9 +224,18 @@ draw()})();
 </script>`;
 }
 
+function regionName(names: Intl.DisplayNames, c: string) {
+  try {
+    return names.of(c) ?? c;
+  } catch {
+    return c;
+  }
+}
+
 export function cartPage(shop: ShopSettings): string {
-  const countries = [...new Set(shop.shipping.flatMap((r) => r.countries))].filter((c) => c !== "*");
+  const countries = [...new Set(shop.shipping.flatMap((r) => r.countries))].filter((c) => c !== "*" && isShippableCountry(c));
   const hasRest = shop.shipping.some((r) => r.countries.includes("*"));
+  const rest = hasRest ? SHIPPABLE_COUNTRIES.filter((c) => !countries.includes(c)) : [];
   const names = new Intl.DisplayNames([shop.locale], { type: "region" });
   const opt = (c: string) => {
     let n = c;
@@ -237,7 +248,8 @@ export function cartPage(shop: ShopSettings): string {
 <div data-cart-body><p class="muted">Loading…</p></div>
 <div data-checkout style="display:none;margin:24px 0 80px">
   <p><label>Ship to <select data-country>${countries.map(opt).join("")}${hasRest ? `<option value="*">Somewhere else</option>` : ""}</select></label>
-  ${hasRest ? `<input data-country-other placeholder="Country code, e.g. NZ" maxlength="2" style="display:none;width:220px;margin-left:8px">` : ""}</p>
+  ${hasRest ? `<select data-country-other style="display:none;margin-left:8px">${rest.map((c) => [c, regionName(names, c)]).sort((a, b) => a[1].localeCompare(b[1])).map(([c, n]) => `<option value="${esc(c)}">${esc(n)}</option>`).join("")}</select>` : ""}</p>
+  <p><label>Discount code <input data-code autocomplete="off" maxlength="64" style="width:160px"></label></p>
   <button class="btn" data-go>Checkout</button> <span class="muted" data-err></span>
 </div>
 <script>
@@ -254,8 +266,8 @@ document.querySelector("[data-checkout]").style.display=""}
 const sel=document.querySelector("[data-country]"),other=document.querySelector("[data-country-other]");
 if(sel&&other)sel.onchange=()=>other.style.display=sel.value==="*"?"":"none";
 document.querySelector("[data-go]").onclick=async e=>{e.target.disabled=true;const c=cart.get();
-const country=sel.value==="*"&&other?other.value.trim().toUpperCase():sel.value;
-const r=await fetch("/api/checkout",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({country,items:Object.keys(c).map(id=>({variant_id:id,quantity:c[id]}))})}).then(r=>r.json()).catch(()=>({error:"Network error"}));
+const country=sel.value==="*"&&other?other.value:sel.value;const code=document.querySelector("[data-code]").value.trim()||undefined;
+const r=await fetch("/api/checkout",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({country,code,items:Object.keys(c).map(id=>({variant_id:id,quantity:c[id]}))})}).then(r=>r.json()).catch(()=>({error:"Network error"}));
 if(r.url){location.href=r.url}else{document.querySelector("[data-err]").textContent=r.error||"Something went wrong";e.target.disabled=false}};
 draw()})();
 </script>`;

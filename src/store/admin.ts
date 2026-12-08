@@ -221,6 +221,7 @@ export async function adminApi(env: Env, req: Request, path: string, role: Role 
             printful: !!env.PRINTFUL_TOKEN,
             email: !!(env.RESEND_API_KEY && env.EMAIL_FROM),
             pod_auto_confirm: env.POD_AUTO_CONFIRM === "true",
+            stripe_live: /^(sk|rk)_live_/.test(env.STRIPE_SECRET_KEY ?? ""),
           },
           health: await healthChecks(env),
         });

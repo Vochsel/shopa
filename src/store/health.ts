@@ -3,7 +3,7 @@
 // daily while it persists). Also served at /api/admin/health, and a detail-free /healthz for
 // an uptime monitor.
 import { esc } from "../lib/util.ts";
-import { all, first, getSetting, setSetting } from "./db.ts";
+import { all, first, getSetting, setSetting, shopSettings } from "./db.ts";
 import type { Env } from "./env.ts";
 
 export interface Problem {
@@ -40,6 +40,13 @@ export async function healthChecks(env: Env): Promise<Problem[]> {
 
   if (!env.STRIPE_WEBHOOK_SECRET && env.STRIPE_SECRET_KEY) problems.push({ key: "stripe_webhook", severity: "urgent", message: "Stripe is set up but its webhook secret isn't: paid orders won't be recorded. Run shopa setup." });
   if (!env.PRINTFUL_TOKEN) problems.push({ key: "printful", severity: "urgent", message: "PRINTFUL_TOKEN isn't set: paid orders can't be printed." });
+  // Taking real money with no tax decision: receipts show no GST/VAT and nothing is collected.
+  if (/^(sk|rk)_live_/.test(env.STRIPE_SECRET_KEY ?? "")) {
+    const shop = await shopSettings(env);
+    if (!shop.automaticTax && !shop.taxExempt) {
+      problems.push({ key: "tax", severity: "warn", message: "Tax isn't decided: checkout charges no GST/VAT. If you're registered, turn on Stripe Tax (automaticTax, with your registrations added in Stripe); if you're not, set taxExempt so this stops." });
+    }
+  }
   if (!(env.RESEND_API_KEY && env.EMAIL_FROM && env.OWNER_EMAIL)) problems.push({ key: "alerts", severity: "warn", message: "Owner alerts are off (needs RESEND_API_KEY, EMAIL_FROM and OWNER_EMAIL): you won't hear about any of this by email." });
   return problems;
 }
