@@ -7,6 +7,7 @@ import { esc, formatMoney, fromMinor, id, parseJson } from "../lib/util.ts";
 import { all, first, logEvent, ratesForCountry, run, shopSettings, type ShopSettings } from "./db.ts";
 import type { Env } from "./env.ts";
 import { claimWebhook, forgetWebhook, FULFILLABLE, transition } from "./orders.ts";
+import { resolvePodFiles } from "./podfiles.ts";
 import { mediaUrl } from "./render.ts";
 
 const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
@@ -375,15 +376,15 @@ export async function fulfilOrder(env: Env, orderId: string): Promise<{ ok: bool
     }
     if (pod?.status === "canceled") throw new Error(`Printful order ${pod.id} for this order was cancelled; recreate it in Printful or contact the customer`);
     if (!pod) {
-      const podLines: PodItem[] = podItems.map((i) => ({
+      const podLines: PodItem[] = await Promise.all(podItems.map(async (i) => ({
         variant_id: Number(i.pod_variant_id),
         quantity: i.quantity,
         name: `${i.title}${i.variant_title !== "Default" ? ` – ${i.variant_title}` : ""}`,
         retail_price: fromMinor(i.price, order.currency),
-        files: i.pod_files,
+        files: await resolvePodFiles(env, baseUrl(env), i.pod_files),
         options: i.pod_options?.length ? i.pod_options : undefined,
         external_id: i.variant_id,
-      }));
+      })));
       pod = await pf.createOrder(
         {
           external_id: order.id,

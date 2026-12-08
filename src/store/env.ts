@@ -47,4 +47,5 @@ export interface Env {
   PRINTFUL_STORE_ID?: string;
   PRINTFUL_WEBHOOK_SECRET?: string;
   RESEND_API_KEY?: string;
+  MEDIA_SIGNING_KEY?: string; // signs print-file URLs for Printful (falls back to ADMIN_TOKEN)
 }

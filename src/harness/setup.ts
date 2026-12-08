@@ -52,7 +52,8 @@ export async function setup(loaded: Loaded, args: string[]) {
   step("Secrets");
   if (!env.SHOPA_ADMIN_TOKEN) setEnv(root, "SHOPA_ADMIN_TOKEN", random());
   if (!env.PRINTFUL_WEBHOOK_SECRET) setEnv(root, "PRINTFUL_WEBHOOK_SECRET", random());
-  const secrets: Record<string, string> = { ADMIN_TOKEN: env.SHOPA_ADMIN_TOKEN!, PRINTFUL_WEBHOOK_SECRET: env.PRINTFUL_WEBHOOK_SECRET! };
+  if (!env.MEDIA_SIGNING_KEY) setEnv(root, "MEDIA_SIGNING_KEY", random());
+  const secrets: Record<string, string> = { ADMIN_TOKEN: env.SHOPA_ADMIN_TOKEN!, PRINTFUL_WEBHOOK_SECRET: env.PRINTFUL_WEBHOOK_SECRET!, MEDIA_SIGNING_KEY: env.MEDIA_SIGNING_KEY! };
   for (const k of ["STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "PRINTFUL_TOKEN", "PRINTFUL_STORE_ID", "RESEND_API_KEY"]) if (env[k]) secrets[k] = env[k]!;
 
   step("Deploy Worker");

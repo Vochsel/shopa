@@ -202,7 +202,7 @@ test("Shopify + Printful migration keeps handles, prices, images and print files
   const mapped = await admin("GET", "/products/meat-proxy-old-english-heavy-tee");
   assert.equal(mapped.variants[1].pod_variant_id, "4020");
   assert.equal(mapped.variants[1].pod_files.length, 1, "preview files are skipped");
-  assert.match(mapped.variants[1].pod_files[0].url, /^https:\/\/shop\.test\/media\/print-files\/5\.png$/, "print files copied to our bucket");
+  assert.equal(mapped.variants[1].pod_files[0].url, "/media/print-files/5.png", "print files copied to our private bucket prefix, host-free");
   assert.deepEqual(mapped.variants[1].pod_options, [{ id: "stitch_color", value: "black" }]);
   assert.equal(mapped.variants[0].sku, "MP-B-M", "unrelated fields survive the mapping update");
 

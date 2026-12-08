@@ -204,7 +204,7 @@ export async function mapPrintful(store: StoreClient, pf: Printful, opts: { copy
           if (url && opts.copyFiles !== false) {
             const ext = (/\.(\w{3,4})(\?|$)/.exec(url)?.[1] ?? "png").toLowerCase();
             const m: any = await store.post("/media/fetch", { url, key: `print-files/${file.id ?? crypto.randomUUID()}.${ext}` }).catch(() => null);
-            if (m) url = `${store.baseUrl}/media/${m.key}`;
+            if (m) url = `/media/${m.key}`; // host-free: resolved and signed when an order is sent
           }
           if (url) files.push({ type: file.type ?? "default", url });
         }

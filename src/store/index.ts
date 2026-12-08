@@ -2,7 +2,8 @@
 import { esc, sanitizeHtml, stripHtml } from "../lib/util.ts";
 import { adminApi, adminPage, collectionProducts, isAdmin } from "./admin.ts";
 import { baseUrl, cartQuote, createCheckout, cron, handlePrintfulWebhook, handleStripeWebhook } from "./commerce.ts";
-import { all, first, loadProduct, loadProducts, shopSettings, run } from "./db.ts";
+import { all, first, loadProduct, loadProducts, publicProduct, shopSettings, run } from "./db.ts";
+import { PRIVATE_PREFIX, servePodFile } from "./podfiles.ts";
 import type { Env } from "./env.ts";
 import { cartPage, homePage, layout, mediaUrl, notFound, productGrid, productJsonLd, productPage, richPage } from "./render.ts";
 
@@ -18,6 +19,8 @@ export async function handle(req: Request, env: Env): Promise<Response> {
   // --- machine endpoints ---
   if (path === "/webhooks/stripe" && m === "POST") return handleStripeWebhook(env, req);
   if (path.startsWith("/webhooks/printful/") && m === "POST") return handlePrintfulWebhook(env, req, path.split("/")[3] ?? "");
+  if (path.startsWith("/pod-files/") && m === "GET") return servePodFile(env, path.slice("/pod-files/".length), url);
+  if (path.startsWith(`/media/${PRIVATE_PREFIX}`)) return new Response("not found", { status: 404 });
   if (path.startsWith("/api/admin")) {
     if (!isAdmin(env, req)) return Response.json({ error: "unauthorised" }, { status: 401 });
     return adminApi(env, req, path.slice("/api/admin".length));
@@ -70,7 +73,7 @@ export async function handle(req: Request, env: Env): Promise<Response> {
   if ((mt = path.match(/^\/collections\/[^/]+\/products\/([^/]+)$/))) return Response.redirect(`${base}/products/${mt[1]}${url.search}`, 301);
   if ((mt = path.match(/^\/products\/([^/]+?)(\.js|\.json)?$/))) {
     const p = await loadProduct(env.DB, mt[1]);
-    if (p && mt[2]) return Response.json({ product: p });
+    if (p && mt[2]) return Response.json({ product: publicProduct(p) });
     if (p) {
       return page(
         { title: p.seo_title || p.title, description: p.seo_description || stripHtml(p.description_html).slice(0, 160), image: p.images[0] ? mediaUrl(p.images[0].r2_key) : undefined, canonical: `/products/${p.handle}`, jsonLd: productJsonLd(p, shop, base) },

@@ -87,6 +87,12 @@ export async function loadProduct(db: D1Like, handleOrId: string, includeDrafts 
   return p ?? null;
 }
 
+/** What the public may see of a product: no print-on-demand mapping, print files or import ids. */
+export function publicProduct(p: Product) {
+  const { source: _s, ...rest } = p;
+  return { ...rest, variants: p.variants.map(({ pod_provider: _a, pod_variant_id: _b, pod_files: _c, pod_options: _d, source: _e, ...v }) => v) };
+}
+
 export async function getSetting<T>(db: D1Like, key: string, fallback: T): Promise<T> {
   const row = await first<{ value: string }>(db, "SELECT value FROM settings WHERE key = ?", key);
   return row ? parseJson(row.value, fallback) : fallback;
