@@ -1,7 +1,7 @@
 // Admin JSON API (used by the agent harness) and a small owner dashboard at /admin.
 import { Stripe, timingSafeEqual } from "../lib/stripe.ts";
 import { Printful } from "../lib/printful.ts";
-import { esc, formatMoney, id, parseJson, sanitizeHtml, slugify } from "../lib/util.ts";
+import { esc, formatMoney, id, parseJson, safeUrl, sanitizeHtml, slugify } from "../lib/util.ts";
 import { all, first, getSetting, loadProduct, loadProducts, logEvent, run, setSetting, shopSettings } from "./db.ts";
 import type { Env } from "./env.ts";
 import { fulfilOrder } from "./commerce.ts";
@@ -143,6 +143,9 @@ export async function upsertProduct(env: Env, body: any) {
   return loadProduct(db, pid, true);
 }
 
+const MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/svg+xml", "application/pdf", "video/mp4", "video/webm"]);
+const MAX_MEDIA_BYTES = 50e6;
+
 async function putMedia(env: Env, key: string, body: ArrayBuffer, contentType: string) {
   const safe = key.replace(/\.\.+/g, ".").replace(/^\/+/, "");
   await env.MEDIA.put(safe, body, { httpMetadata: { contentType, cacheControl: "public, max-age=31536000, immutable" } });
@@ -150,12 +153,28 @@ async function putMedia(env: Env, key: string, body: ArrayBuffer, contentType: s
 }
 
 export async function fetchToMedia(env: Env, url: string, key?: string) {
+  if (!/^https:\/\//i.test(String(url ?? ""))) throw new Error("media can only be fetched from https URLs");
   const res = await fetch(url);
   if (!res.ok) throw new Error(`fetch ${url}: ${res.status}`);
-  const type = res.headers.get("content-type") ?? "application/octet-stream";
+  const type = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+  if (!MEDIA_TYPES.has(type)) throw new Error(`fetch ${url}: unsupported content type "${type}" (images, PDF or video only)`);
+  const size = Number(res.headers.get("content-length") ?? 0);
+  if (size > MAX_MEDIA_BYTES) throw new Error(`fetch ${url}: ${size} bytes is over the ${MAX_MEDIA_BYTES / 1e6} MB limit`);
   const ext = type.includes("png") ? "png" : type.includes("webp") ? "webp" : type.includes("gif") ? "gif" : type.includes("svg") ? "svg" : type.includes("pdf") ? "pdf" : "jpg";
   const k = key ?? `uploads/${id("m")}.${ext}`;
   return { key: await putMedia(env, k, await res.arrayBuffer(), type), contentType: type };
+}
+
+/** URLs in shop settings end up in hrefs/srcs on every page. */
+function unsafeShopUrls(shop: any): string[] {
+  const bad: string[] = [];
+  const check = (u: unknown, kind: "link" | "image" = "link") => {
+    if (u != null && u !== "" && safeUrl(u, kind) == null) bad.push(String(u));
+  };
+  for (const n of [...(shop?.nav ?? []), ...(shop?.footerNav ?? [])]) check(n?.url);
+  for (const v of Object.values(shop?.social ?? {})) check(v);
+  check(shop?.home?.heroImage, "image");
+  return bad;
 }
 
 /** Collections resolve by rule so the agent can make "new arrivals" etc. without listing ids. */
@@ -218,7 +237,11 @@ export async function adminApi(env: Env, req: Request, path: string, role: Role 
       case "media": {
         if (m === "PUT") {
           const key = decodeURIComponent(seg.slice(1).join("/"));
-          return json({ key: await putMedia(env, key, await req.arrayBuffer(), req.headers.get("content-type") ?? "application/octet-stream"), url: `/media/${key}` });
+          const type = (req.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+          if (!MEDIA_TYPES.has(type)) return json({ error: `unsupported content type "${type}" (images, PDF or video only)` }, 415);
+          const data = await req.arrayBuffer();
+          if (data.byteLength > MAX_MEDIA_BYTES) return json({ error: "file too large" }, 413);
+          return json({ key: await putMedia(env, key, data, type), url: `/media/${key}` });
         }
         if (m === "POST" && seg[1] === "fetch") return json(await fetchToMedia(env, body.url, body.key));
         break;
@@ -458,6 +481,8 @@ export async function adminApi(env: Env, req: Request, path: string, role: Role 
               const ok = await approvalFor(db, role, req, "update_money_settings", (a) => MONEY_SETTINGS.every((k) => !(k in (value ?? {})) || !changed.includes(k) || sameJson(a?.changes?.[k], value[k])));
               if (ok.error) return ok.error;
             }
+            const bad = unsafeShopUrls(value);
+            if (bad.length) return json({ error: `unsafe URLs (use relative paths or https): ${bad.join(", ")}` }, 400);
           }
           await setSetting(db, seg[1], value);
           return json({ ok: true, value });

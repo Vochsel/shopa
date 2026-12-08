@@ -13,6 +13,24 @@ const htmlRes = (body: string, status = 200, extra: Record<string, string> = {})
 
 const CONSENT_POSTS = new Set(["/unsubscribe", "/subscribe/confirm", "/api/subscribe"]);
 
+/**
+ * Media lives on the same origin as /admin, so a stored HTML or SVG file must never run script
+ * here: only known image/PDF types are served inline, everything else downloads, and every
+ * response is sandboxed (CSP sandbox makes it an opaque origin even if opened directly).
+ */
+export function mediaHeaders(contentType: string | undefined): Record<string, string> {
+  const type = (contentType ?? "").split(";")[0].trim().toLowerCase();
+  const inline = MEDIA_INLINE_TYPES.has(type);
+  return {
+    "content-type": inline ? type : "application/octet-stream",
+    ...(inline ? {} : { "content-disposition": "attachment" }),
+    "x-content-type-options": "nosniff",
+    "content-security-policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox",
+    "cache-control": "public, max-age=31536000, immutable",
+  };
+}
+export const MEDIA_INLINE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/svg+xml", "application/pdf", "video/mp4", "video/webm"]);
+
 export async function handle(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url);
   let path = decodeURIComponent(url.pathname);
@@ -38,7 +56,7 @@ export async function handle(req: Request, env: Env): Promise<Response> {
   if (path.startsWith("/media/")) {
     const obj = await env.MEDIA.get(path.slice(7));
     if (!obj) return new Response("not found", { status: 404 });
-    return new Response(obj.body, { headers: { "content-type": obj.httpMetadata?.contentType ?? "application/octet-stream", "cache-control": "public, max-age=31536000, immutable" } });
+    return new Response(obj.body, { headers: mediaHeaders(obj.httpMetadata?.contentType) });
   }
   if (m !== "GET" && m !== "HEAD" && !CONSENT_POSTS.has(path)) return new Response("method not allowed", { status: 405 });
 
