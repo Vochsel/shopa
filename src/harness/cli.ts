@@ -8,7 +8,7 @@ import { shopTools } from "../tools/index.ts";
 import { runAgent, type RunOptions } from "./agent.ts";
 import { autopilot, tick } from "./autopilot.ts";
 import { loadConfig } from "./config.ts";
-import { importShopify, mapPrintful } from "./importer.ts";
+import { importShopify, mapPrintful, shopifyAdmin } from "./importer.ts";
 import { connectMcp } from "./mcp.ts";
 import { createShopaModels, FileCredentialStore, pickModel } from "./models.ts";
 import { runApproved } from "./policy.ts";
@@ -24,7 +24,7 @@ const HELP = `shopa: an AI that runs your online shop
   shopa tick [routine]          run whatever routines are due (for cron / GitHub Actions)
   shopa autopilot               keep running: routines on schedule + approved actions
   shopa approvals               list what's waiting for you (approve at <store>/admin)
-  shopa import shopify <domain> copy products, images, collections (+ pages/customers with SHOPIFY_ADMIN_TOKEN)
+  shopa import shopify <domain> copy products, images, collections (+ pages, blog, policies, customers with Shopify Admin access)
   shopa import printful         copy Printful mapping + print files from the Shopify-linked Printful store
   shopa setup [--env staging]   create/update the Cloudflare store (D1, R2, Worker, secrets, Stripe + Printful webhooks)
                                 any command takes --env <name> to use .env.<name> and [env.<name>]
@@ -151,7 +151,9 @@ async function main() {
           const domain = rest[1];
           if (!domain) throw new Error("usage: shopa import shopify <domain>");
           const summary: any = await store.get("/summary");
-          const r = await importShopify(store, { domain, currency: summary.shop.currency, adminToken: process.env.SHOPIFY_ADMIN_TOKEN, log: console.log, status: rest.includes("--draft") ? "draft" : "active" });
+          const shopifyAuth = await shopifyAdmin(process.env, domain);
+          if (shopifyAuth) console.log(`Shopify Admin API: ${shopifyAuth.shop}${shopifyAuth.scopes ? ` (scopes: ${shopifyAuth.scopes.join(", ")})` : ""}`);
+          const r = await importShopify(store, { domain, currency: summary.shop.currency, admin: shopifyAuth, log: console.log, status: rest.includes("--draft") ? "draft" : "active" });
           console.log(JSON.stringify(r, null, 2));
         } else if (rest[0] === "printful") {
           const pfToken = process.env.PRINTFUL_TOKEN;

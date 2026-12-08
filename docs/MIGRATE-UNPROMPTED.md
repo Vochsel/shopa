@@ -13,7 +13,7 @@ The plan keeps Shopify selling until the new store has taken a real order end to
 | Printful private token | Printful → Settings → API → token with orders, products, webhooks, file library | `PRINTFUL_TOKEN` |
 | New Printful store for API orders | Printful → Stores → Add store → "Manual order platform / API" | `PRINTFUL_STORE_ID` (its id) |
 | Old Shopify-linked Printful store id | Printful → Stores (id in the URL) | `PRINTFUL_SHOPIFY_STORE_ID` |
-| Shopify custom app token (read-only) | Shopify admin → Settings → Apps → Develop apps → scopes `read_products, read_content, read_online_store_navigation, read_customers` | `SHOPIFY_ADMIN_TOKEN` |
+| Shopify Admin access (read-only) | Shopify admin → Settings → Apps → Develop apps → build an app in the Dev Dashboard with scopes `read_products, read_content, read_online_store_navigation, read_customers, read_legal_policies`, release it, then **install it on the store**. Copy the client id and secret. | `SHOPIFY_STORE` (xxx.myshopify.com), `SHOPIFY_CLIENT_ID`, `SHOPIFY_CLIENT_SECRET` (or a legacy `SHOPIFY_ADMIN_TOKEN`) |
 | Resend + verified sending domain | resend.com → Domains → add `unprompted.clothing` (DNS records) | `RESEND_API_KEY`, `EMAIL_FROM` |
 | A model | `npx shopa login anthropic` (or openai-codex / API keys) | – |
 | Product shots (optional) | Google AI Studio key | `GEMINI_API_KEY` |
