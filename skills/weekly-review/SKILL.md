@@ -4,7 +4,7 @@ description: Weekly business review. P&L, what worked, what didn't, next week's 
 ---
 # Weekly review
 
-1. Numbers (`query_store`), last 7 days vs the 7 before: orders, revenue, AOV, refunds, Printful cost (`pod_cost`), shipping charged, top products, new subscribers. Ads spend and ROAS (`meta_ads_report` last_7d) if running. Stripe balance (`stripe_balance`).
+1. Numbers (`query_store` on `orders_v` and `customers_v`), last 7 days vs the 7 before: orders, revenue, AOV, refunds, Printful cost (`pod_cost`), shipping charged, top products, new subscribers. Ads spend and ROAS (`meta_ads_report` last_7d) if running. Stripe balance (`stripe_balance`).
 2. Contribution: revenue − Printful cost − ad spend − ~3% fees. Say it plainly.
 3. Experiments: close any due ones (growth-loop). Update `strategy` with what you learned.
 4. Next week: 3 priorities. `remember("plan:week", ...)`.

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // shopa: the command line for the harness.
+import { nodeResolve } from "./net.ts";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import { Printful } from "../lib/printful.ts";
@@ -94,7 +95,7 @@ async function main() {
   if (!token) throw new Error("Set SHOPA_AGENT_TOKEN (and SHOPA_STORE_URL) in .env. `shopa setup` does this for you.");
   if (!process.env.SHOPA_AGENT_TOKEN) out("⚠ No SHOPA_AGENT_TOKEN: the agent is using the owner token, so approvals aren't enforced by the store. Run `shopa setup`.\n");
   const store = new StoreClient(loaded.config.storeUrl, token);
-  const ctx = { store, env: process.env, loaded, models, fetch };
+  const ctx = { store, env: process.env, loaded, models, fetch, resolve: nodeResolve };
   const mcp = await connectMcp(loaded.config.mcpServers, (s) => out(`${s}\n`));
   const o: RunOptions = { loaded, models, store, tools: [...shopTools(ctx), ...mcp.tools], model, onOutput: out };
 

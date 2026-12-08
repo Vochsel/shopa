@@ -8,6 +8,8 @@ export interface ToolContext {
   loaded: Loaded;
   models: Models;
   fetch: typeof fetch;
+  /** DNS lookup for safeFetch (Node). Omitted in tests. */
+  resolve?: (host: string) => Promise<string[]>;
 }
 
 export function need(env: NodeJS.ProcessEnv, ...names: string[]): string[] {

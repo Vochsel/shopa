@@ -6,7 +6,7 @@ description: Daily growth work. Pick the highest-leverage marketing action, run 
 
 The shop grows by small, measured experiments. One or two per day, not ten.
 
-1. Read memory keys starting with `exp:` and the `strategy` note. Check results of running experiments (`query_store` on orders by day, `meta_ads_report`, `list_discount_codes` redemptions).
+1. Read memory keys starting with `exp:` and the `strategy` note. Check results of running experiments (`query_store` on `orders_v` by day, `meta_ads_report`, `list_discount_codes` redemptions).
 2. Close finished experiments: `remember("exp:<name>", "<result, keep/kill, learning>")`. Fold durable learnings into `strategy`.
 3. Pick the next action, in rough priority:
    - Store conversion: weak product photos, missing size guide, thin descriptions, confusing shipping (store-design, product-shots, seo-content).

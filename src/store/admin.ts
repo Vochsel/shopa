@@ -1,5 +1,6 @@
 // Admin JSON API (used by the agent harness) and a small owner dashboard at /admin.
 import { Stripe, timingSafeEqual } from "../lib/stripe.ts";
+import { safeFetch } from "../lib/safe-fetch.ts";
 import { Printful } from "../lib/printful.ts";
 import { esc, formatMoney, id, parseJson, safeUrl, sanitizeHtml, slugify } from "../lib/util.ts";
 import { all, first, getSetting, loadProduct, loadProducts, logEvent, run, setSetting, shopSettings } from "./db.ts";
@@ -155,7 +156,7 @@ async function putMedia(env: Env, key: string, body: ArrayBuffer, contentType: s
 
 export async function fetchToMedia(env: Env, url: string, key?: string) {
   if (!/^https:\/\//i.test(String(url ?? ""))) throw new Error("media can only be fetched from https URLs");
-  const res = await fetch(url);
+  const res = await safeFetch(url, { maxBytes: MAX_MEDIA_BYTES });
   if (!res.ok) throw new Error(`fetch ${url}: ${res.status}`);
   const type = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
   if (!MEDIA_TYPES.has(type)) throw new Error(`fetch ${url}: unsupported content type "${type}" (images, PDF or video only)`);
@@ -338,8 +339,10 @@ export async function adminApi(env: Env, req: Request, path: string, role: Role 
       case "orders": {
         if (m === "GET" && !seg[1]) {
           const status = url.searchParams.get("status");
-          const limit = Math.min(200, Number(url.searchParams.get("limit") ?? 50));
-          return json(await all(db, `SELECT * FROM orders ${status ? "WHERE status = ?" : ""} ORDER BY created_at DESC LIMIT ${limit}`, ...(status ? [status] : [])));
+          const email = url.searchParams.get("email")?.trim().toLowerCase();
+          const limit = Math.max(1, Math.min(200, Number(url.searchParams.get("limit") ?? 50) || 50));
+          const where = [status && "status = ?", email && "lower(email) = ?"].filter(Boolean);
+          return json(await all(db, `SELECT * FROM orders ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC LIMIT ${limit}`, ...[status, email].filter(Boolean)));
         }
         const order = await first(db, "SELECT * FROM orders WHERE id = ? OR number = ?", seg[1], Number(seg[1]) || -1);
         if (!order) return json({ error: "order not found" }, 404);
@@ -508,6 +511,9 @@ export async function adminApi(env: Env, req: Request, path: string, role: Role 
         if (!/^(select|with)\b/i.test(sql) || sql.includes(";") || /\b(insert|update|delete|drop|alter|create|replace|attach|pragma)\b/i.test(sql)) {
           return json({ error: "only a single read-only SELECT is allowed" }, 400);
         }
+        // The agent's SQL sees no personal data: views instead of the tables (issue #7).
+        const pii = role === "owner" ? null : /\b(orders|customers|settings|webhook_events)\b/i.exec(sql);
+        if (pii) return json({ error: `${pii[1]} isn't available to the agent's SQL. Use orders_v / customers_v (no personal data), or get_order for one order.` }, 403);
         return json(await all(db, `${sql} LIMIT 1000`.replace(/(limit\s+\d+)\s+LIMIT 1000$/i, "$1")));
       }
     }

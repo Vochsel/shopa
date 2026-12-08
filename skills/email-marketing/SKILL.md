@@ -11,4 +11,4 @@ description: Write and send email campaigns to opted-in subscribers. Launches, s
 - Process:
   1. Draft. `send_email_campaign` with `test_to` = the owner's address (from the brief or ask). Look at it.
   2. Send to everyone (this goes to approval unless autonomy is auto).
-  3. `remember("exp:email-<date>", "subject, angle, check revenue in 3 days")`. Later, check orders in the 72h after the send with `query_store`.
+  3. `remember("exp:email-<date>", "subject, angle, check revenue in 3 days")`. Later, check orders in the 72h after the send with `query_store` on `orders_v`.

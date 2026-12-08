@@ -2,6 +2,7 @@
 import { arr, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { ok, tool } from "../harness/tool.ts";
 import { splitSpec } from "../harness/models.ts";
+import { safeFetch } from "../lib/safe-fetch.ts";
 import type { ToolContext } from "./context.ts";
 
 interface Img {
@@ -11,12 +12,24 @@ interface Img {
 
 const ASPECTS = ["1:1", "4:5", "3:4", "2:3", "9:16", "16:9", "3:2", "4:3"] as const;
 
-async function loadImage(ctx: ToolContext, url: string): Promise<Img> {
+/** Store media is fetched directly; anything else goes through safeFetch. */
+export async function loadImage(ctx: ToolContext, url: string): Promise<Img> {
   const full = url.startsWith("/") ? `${ctx.store.baseUrl}${url}` : url;
-  const res = await ctx.fetch(full);
+  const ours = isStoreUrl(ctx, full);
+  const res = ours ? await ctx.fetch(full) : await safeFetch(full, { fetch: ctx.fetch, resolve: ctx.resolve, maxBytes: 20_000_000 });
   if (!res.ok) throw new Error(`could not load ${url}: ${res.status}`);
   return { data: Buffer.from(await res.arrayBuffer()).toString("base64"), mimeType: res.headers.get("content-type")?.split(";")[0] ?? "image/png" };
 }
+
+export function isStoreUrl(ctx: ToolContext, url: string) {
+  try {
+    return new URL(url, ctx.store.baseUrl).host === new URL(ctx.store.baseUrl).host;
+  } catch {
+    return false;
+  }
+}
+
+const firstOutside = (ctx: ToolContext, urls: (string | undefined)[]) => urls.find((u) => u && !u.startsWith("/") && !isStoreUrl(ctx, u));
 
 function pickImageModel(ctx: ToolContext): string {
   const c = ctx.loaded.config.imageModel;
@@ -89,6 +102,7 @@ export function creativeTools(ctx: ToolContext) {
         kind: opt(oneOf(["lifestyle", "product", "design", "content", "ad"])),
         alt: opt(str()),
       }),
+      egress: (p: any) => firstOutside(ctx, p.reference_images ?? []),
       execute: async (_id, p) => {
         const refs = await Promise.all((p.reference_images ?? []).slice(0, 4).map((u: string) => loadImage(ctx, u)));
         const img = await generate(ctx, p.prompt, refs, p.aspect_ratio ?? "4:5");
@@ -110,6 +124,7 @@ export function creativeTools(ctx: ToolContext) {
       risk: "read",
       description: "Look at an image (store /media/ path or URL) to check quality, read a design, or compare shots.",
       parameters: obj({ url: str() }),
+      egress: (p: any) => firstOutside(ctx, [p.url]),
       execute: async (_id, p) => {
         const img = await loadImage(ctx, p.url);
         if (img.data.length > 4_500_000) return ok("Image too large to view (over ~3MB).");
