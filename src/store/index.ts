@@ -1,5 +1,5 @@
 // Cloudflare Worker: storefront + checkout + webhooks + admin API.
-import { esc, sanitizeHtml, stripHtml } from "../lib/util.ts";
+import { esc, fromMinor, sanitizeHtml, stripHtml } from "../lib/util.ts";
 import { adminApi, adminPage, authRole, collectionProducts } from "./admin.ts";
 import { baseUrl, cartQuote, createCheckout, cron, handlePrintfulWebhook, handleStripeWebhook } from "./commerce.ts";
 import { all, first, loadProduct, loadProducts, publicProduct, shopSettings, run } from "./db.ts";
@@ -97,7 +97,7 @@ export async function handle(req: Request, env: Env): Promise<Response> {
         body_html: p.description_html,
         product_type: p.product_type,
         tags: p.tags,
-        variants: p.variants.map((v) => ({ id: v.id, title: v.title, price: (v.price / 100).toFixed(2), available: !!v.available, option1: v.option1, option2: v.option2, option3: v.option3 })),
+        variants: p.variants.map((v) => ({ id: v.id, title: v.title, price: fromMinor(v.price, shop.currency), available: !!v.available, option1: v.option1, option2: v.option2, option3: v.option3 })),
         images: p.images.map((i) => ({ src: `${base}${mediaUrl(i.r2_key)}`, alt: i.alt })),
       })),
     });
@@ -194,7 +194,7 @@ async function merchantFeed(env: Env, base: string) {
       return `<item><g:id>${esc(v.id)}</g:id><g:item_group_id>${esc(p.id)}</g:item_group_id><title>${esc(`${p.title}${v.title !== "Default" ? ` - ${v.title}` : ""}`)}</title>
 <description>${esc(stripHtml(p.description_html).slice(0, 4900))}</description><link>${esc(`${base}/products/${p.handle}?variant=${v.id}`)}</link>
 ${image ? `<g:image_link>${esc(base + mediaUrl(image.r2_key))}</g:image_link>` : ""}<g:availability>${v.available ? "in_stock" : "out_of_stock"}</g:availability>
-<g:price>${(v.price / 100).toFixed(2)} ${shop.currency}</g:price><g:brand>${esc(p.vendor || shop.name)}</g:brand><g:condition>new</g:condition>
+<g:price>${fromMinor(v.price, shop.currency)} ${shop.currency}</g:price><g:brand>${esc(p.vendor || shop.name)}</g:brand><g:condition>new</g:condition>
 ${p.product_type ? `<g:product_type>${esc(p.product_type)}</g:product_type>` : ""}${v.option1 ? `<g:color>${esc(p.options[0]?.toLowerCase().startsWith("col") ? v.option1 : "")}</g:color>` : ""}
 ${p.options.findIndex((o) => o.toLowerCase() === "size") >= 0 ? `<g:size>${esc([v.option1, v.option2, v.option3][p.options.findIndex((o) => o.toLowerCase() === "size")] ?? "")}</g:size>` : ""}</item>`;
     }),

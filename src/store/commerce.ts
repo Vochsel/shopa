@@ -9,6 +9,8 @@ import type { Env } from "./env.ts";
 import { claimWebhook, forgetWebhook, FULFILLABLE, transition } from "./orders.ts";
 import { healthAlert, healthChecks } from "./health.ts";
 import { resolvePodFiles } from "./podfiles.ts";
+import { resolvePromotion, shippingAmount, type Promotion } from "./shipping.ts";
+import { isShippableCountry } from "../lib/countries.ts";
 import { mediaUrl } from "./render.ts";
 
 const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
@@ -102,10 +104,25 @@ export async function createCheckout(env: Env, req: Request, body: any): Promise
   if (!lines.length) return { error: "Your cart is empty." };
   const country = String(body?.country ?? "").toUpperCase();
   if (!/^[A-Z]{2}$/.test(country)) return { error: "Choose where we're shipping to." };
+  if (!isShippableCountry(country)) return { error: `Sorry, we can't ship to ${country}.` };
   const rates = ratesForCountry(shop.shipping, country);
   if (!rates.length) return { error: `Sorry, we don't ship to ${country} yet.` };
   const subtotal = lines.reduce((s, l) => s + l.price * l.quantity, 0);
   const base = baseUrl(env, req);
+  const stripe = new Stripe(env.STRIPE_SECRET_KEY);
+
+  // Discount codes are applied here, so free shipping is judged on what the customer actually pays.
+  let promo: Promotion | undefined;
+  if (body?.code) {
+    const p = await resolvePromotion(stripe, body.code, subtotal, shop.currency).catch(() => ({ error: "Couldn't check that code. Try again?" }));
+    if ("error" in p) return { error: p.error };
+    promo = p;
+  }
+  const payable = subtotal - (promo?.discount ?? 0);
+  const options = await Promise.all(
+    rates.slice(0, 5).map(async (r) => ({ r, amount: r.free_over != null && payable >= r.free_over ? 0 : await shippingAmount(env, r, lines, country, shop.currency) })),
+  );
+  const anyFree = rates.some((r) => r.free_over != null && subtotal >= r.free_over);
 
   const orderId = id("ord");
   await run(
@@ -121,7 +138,6 @@ export async function createCheckout(env: Env, req: Request, body: any): Promise
   );
 
   const cur = shop.currency.toLowerCase();
-  const stripe = new Stripe(env.STRIPE_SECRET_KEY);
   try {
     const session = await stripe.createCheckoutSession(
       {
@@ -144,11 +160,11 @@ export async function createCheckout(env: Env, req: Request, body: any): Promise
           },
         })),
         shipping_address_collection: { allowed_countries: [country] },
-        shipping_options: rates.slice(0, 5).map((r) => ({
+        shipping_options: options.map(({ r, amount }) => ({
           shipping_rate_data: {
             type: "fixed_amount",
             display_name: r.name,
-            fixed_amount: { amount: r.free_over != null && subtotal >= r.free_over ? 0 : r.amount, currency: cur },
+            fixed_amount: { amount, currency: cur },
             tax_behavior: shop.automaticTax ? "inclusive" : undefined,
             delivery_estimate:
               r.min_days && r.max_days
@@ -157,7 +173,10 @@ export async function createCheckout(env: Env, req: Request, body: any): Promise
           },
         })),
         phone_number_collection: { enabled: true },
-        allow_promotion_codes: true,
+        // A code entered on Stripe's page can't change the shipping we already priced, so when
+        // free shipping is in play codes must come through the cart instead.
+        discounts: promo ? [{ promotion_code: promo.id }] : undefined,
+        allow_promotion_codes: promo || anyFree ? undefined : true,
         automatic_tax: shop.automaticTax ? { enabled: true } : undefined,
         consent_collection: (shop as any).collectMarketingConsent ? { promotions: "auto" } : undefined,
         success_url: `${base}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,

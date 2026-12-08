@@ -159,7 +159,7 @@ export function storeTools({ store }: ToolContext) {
       risk: "publish",
       ownerApproval: true,
       description:
-        "Change what customers are charged: shipping[{id,name,amount(cents),countries[ISO2 or *],min_days,max_days,free_over}] (replaces the whole list) and/or automaticTax (Stripe Tax on/off). Always goes to the owner for approval. Currency can't change once products exist.",
+        "Change what customers are charged: shipping[{id,name,amount(cents),countries[ISO2 or *],min_days,max_days,free_over (judged after discount codes), from_printful?{markup_pct,add(cents),round_to(cents)} to charge Printful's own rate for the cart with amount as the fallback}] (replaces the whole list) and/or automaticTax (Stripe Tax on/off). Always goes to the owner for approval. Currency can't change once products exist.",
       parameters: obj({ changes: unknown({ description: "{ shipping?, automaticTax? }" }) }),
       summarize: (p) => `Change ${Object.keys(p.changes ?? {}).join(" and ")}: ${JSON.stringify(p.changes).slice(0, 200)}`,
       execute: async (_id, p) => {
