@@ -3,7 +3,8 @@ import { arr, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { sendEmail } from "../lib/email.ts";
 import { MetaAds } from "../lib/meta-ads.ts";
 import { esc, stripHtml } from "../lib/util.ts";
-import { ok, tool } from "../harness/tool.ts";
+import { ok, tool, untrusted } from "../harness/tool.ts";
+import { safeFetch } from "../lib/safe-fetch.ts";
 import { need, type ToolContext } from "./context.ts";
 
 export function marketingTools(ctx: ToolContext) {
@@ -111,14 +112,15 @@ export function marketingTools(ctx: ToolContext) {
     tool({
       name: "web_fetch",
       risk: "read",
-      description: "Fetch a web page as text (trends, competitors, marketplace rules, API docs).",
+      description: "Fetch a public https web page as text (trends, competitors, marketplace rules, API docs). Not available once a run has read customer data.",
       parameters: obj({ url: str() }),
+      egress: (p: any) => p.url,
       execute: async (_id, p) => {
-        const res = await ctx.fetch(p.url, { headers: { "User-Agent": "Mozilla/5.0 (compatible; shopa-agent)" } });
+        const res = await safeFetch(p.url, { fetch: ctx.fetch, resolve: ctx.resolve, maxBytes: 3_000_000, init: { headers: { "User-Agent": "Mozilla/5.0 (compatible; shopa-agent)" } } });
         const type = res.headers.get("content-type") ?? "";
         const body = await res.text();
         const text = type.includes("html") ? stripHtml(body.replace(/<(script|style)[\s\S]*?<\/\1>/gi, " ")) : body;
-        return ok(`${res.status} ${p.url}\n\n${text.slice(0, 20000)}`);
+        return ok(`${res.status} ${res.finalUrl}\n\n${untrusted(res.finalUrl, text.slice(0, 20000))}`);
       },
     }),
     tool({
@@ -126,11 +128,12 @@ export function marketingTools(ctx: ToolContext) {
       risk: "read",
       description: "Search the web (needs BRAVE_API_KEY). Returns titles, URLs and snippets.",
       parameters: obj({ query: str(), count: opt(int()) }),
+      egress: () => "https://api.search.brave.com/",
       execute: async (_id, p) => {
         const [key] = need(ctx.env, "BRAVE_API_KEY");
         const res = await ctx.fetch(`https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(p.query)}&count=${p.count ?? 10}`, { headers: { "X-Subscription-Token": key, Accept: "application/json" } });
         const json: any = await res.json();
-        return ok((json.web?.results ?? []).map((r: any) => ({ title: r.title, url: r.url, snippet: stripHtml(r.description ?? "") })));
+        return ok(untrusted("web search", JSON.stringify((json.web?.results ?? []).map((r: any) => ({ title: r.title, url: r.url, snippet: stripHtml(r.description ?? "") })), null, 1)));
       },
     }),
   ];

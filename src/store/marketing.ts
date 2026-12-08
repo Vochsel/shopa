@@ -25,7 +25,7 @@ export async function unsubscribe(env: Env, req: Request, url: URL, page: Page):
   if (!c) return page("Unsubscribe", `<section class="hero"><h1>That link doesn't look right</h1><p>Reply to any of our emails and we'll take you off the list by hand.</p></section>`, 400);
   if (req.method === "POST") {
     await run(env.DB, `UPDATE customers SET accepts_marketing = 0, unsubscribed_at = COALESCE(unsubscribed_at, ${NOW}) WHERE email = ?`, c.email);
-    await logEvent(env.DB, "marketing.unsubscribed", `${c.email} unsubscribed`, {}, "customer");
+    await logEvent(env.DB, "marketing.unsubscribed", "A customer unsubscribed from marketing email", {}, "customer");
     const body = await req.text().catch(() => "");
     if (body.includes("List-Unsubscribe=One-Click")) return new Response("unsubscribed", { status: 200 });
     return page("Unsubscribed", `<section class="hero"><h1>You're unsubscribed</h1><p>You won't get marketing emails from us any more. Order emails still arrive.</p></section>`);
@@ -71,6 +71,6 @@ export async function confirmSubscription(env: Env, req: Request, url: URL, page
     return page("Confirm", `<section class="hero"><h1>Confirm your subscription</h1><form method="post"><button class="btn">Yes, sign me up</button></form></section>`);
   }
   await run(env.DB, "UPDATE customers SET accepts_marketing = 1, unsubscribed_at = NULL WHERE email = ?", c.email);
-  await logEvent(env.DB, "marketing.subscribed", `${c.email} confirmed their subscription`, {}, "customer");
+  await logEvent(env.DB, "marketing.subscribed", "A new subscriber confirmed their email", {}, "customer");
   return page("Subscribed", `<section class="hero"><h1>You're on the list</h1><p>Thanks. We email rarely.</p></section>`);
 }

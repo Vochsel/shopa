@@ -1,6 +1,6 @@
 // Tools over the store's admin API: catalog, content, orders, settings, memory, analytics.
 import { arr, bool, int, obj, oneOf, opt, str, unknown } from "@earendil-works/pi-schema";
-import { ok, tool } from "../harness/tool.ts";
+import { ok, tool, untrusted } from "../harness/tool.ts";
 import type { ToolContext } from "./context.ts";
 
 const variant = obj({
@@ -32,7 +32,7 @@ export function storeTools({ store }: ToolContext) {
       name: "query_store",
       risk: "read",
       description:
-        "Run one read-only SQL SELECT against the store database (SQLite). Tables: products, variants, images, collections, pages, orders, customers, events, memory, approvals, settings, redirects. Money is in cents. Use for analytics.",
+        "Run one read-only SQL SELECT against the store database (SQLite), for analytics. Tables: products, variants, images, collections, pages, events, memory, approvals, redirects, and the personal-data-free views orders_v (orders without email, name, address, notes) and customers_v (no email or name). The orders, customers and settings tables themselves are not available here; use get_order for one order. Money is in cents.",
       parameters: obj({ sql: str() }),
       execute: async (_id, p) => ok(await store.post("/query", { sql: p.sql })),
     }),
@@ -97,6 +97,7 @@ export function storeTools({ store }: ToolContext) {
       risk: "write",
       description: "Copy an image from a URL into the store's media bucket and attach it to a product (or keep it unattached for pages/ads when product_id is omitted).",
       parameters: obj({ url: str(), product_id: opt(str()), alt: opt(str()), position: opt(int()), kind: opt(oneOf(["product", "mockup", "lifestyle", "design", "content"])) }),
+      egress: (p: any) => p.url,
       execute: async (_id, p) => {
         const m: any = await store.post("/media/fetch", { url: p.url });
         const img: any = await store.post("/images", { product_id: p.product_id, r2_key: m.key, alt: p.alt, position: p.position ?? 99, kind: p.kind ?? "product" });
@@ -178,21 +179,23 @@ export function storeTools({ store }: ToolContext) {
       name: "list_orders",
       risk: "read",
       description: "Recent orders, newest first. Filter by status: pending, paid, submitting, fulfilling, shipped, delivered, refunded, failed (paid, fulfilment failed), on_hold, pod_cancelled, cancelled, checkout_failed, payment_failed. refunded_total shows partial refunds.",
-      parameters: obj({ status: opt(str()), limit: opt(int()) }),
+      parameters: obj({ status: opt(str()), email: opt(str({ description: "Orders by this customer email" })), limit: opt(int()) }),
       execute: async (_id, p) => {
         const q = new URLSearchParams();
         if (p.status) q.set("status", p.status);
+        if (p.email) q.set("email", p.email);
         q.set("limit", String(p.limit ?? 30));
         const rows: any[] = await store.get(`/orders?${q}`);
-        return ok(rows.map((o) => ({ id: o.id, number: o.number, status: o.status, email: o.email, total: o.total, currency: o.currency, pod_status: o.pod_status, pod_cost: o.pod_cost, last_error: o.last_error, created_at: o.created_at, items: JSON.parse(o.items).map((i: any) => `${i.quantity}× ${i.title} ${i.variant_title}`) })));
+        return ok(rows.map((o) => ({ id: o.id, number: o.number, status: o.status, total: o.total, currency: o.currency, pod_status: o.pod_status, pod_cost: o.pod_cost, last_error: o.last_error, created_at: o.created_at, items: JSON.parse(o.items).map((i: any) => `${i.quantity}× ${i.title} ${i.variant_title}`) })));
       },
     }),
     tool({
       name: "get_order",
       risk: "read",
-      description: "Full order by id or number.",
+      description: "Full order by id or number, including the customer's name, email and address. After this, the run can't fetch outside URLs.",
       parameters: obj({ id: str() }),
-      execute: async (_id, p) => ok(await store.get(`/orders/${encodeURIComponent(p.id)}`)),
+      readsPii: true,
+      execute: async (_id, p) => ok(untrusted("order (customer-entered fields)", JSON.stringify(await store.get(`/orders/${encodeURIComponent(p.id)}`), null, 1))),
     }),
     tool({
       name: "retry_fulfilment",
