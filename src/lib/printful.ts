@@ -77,12 +77,24 @@ export class Printful {
   listStores() {
     return this.request("GET", "/stores");
   }
-  /** Sync products of the store (e.g. the Shopify-linked Printful store, for migration). */
-  listSyncProducts(offset = 0, limit = 100) {
-    return this.request<any[]>("GET", `/store/products?offset=${offset}&limit=${limit}`);
+  /**
+   * Sync products of the store. Platform-linked stores (Shopify, Etsy…, used for migration) are
+   * served by the Ecommerce Platform Sync API (/sync/products); Manual Order / API stores by
+   * /store/products. Try the platform endpoint first and fall back.
+   */
+  async listSyncProducts(offset = 0, limit = 100) {
+    return this.syncRequest<any[]>(`products?offset=${offset}&limit=${limit}`);
   }
-  getSyncProduct(id: string | number) {
-    return this.request<{ sync_product: any; sync_variants: any[] }>("GET", `/store/products/${id}`);
+  async getSyncProduct(id: string | number) {
+    return this.syncRequest<{ sync_product: any; sync_variants: any[] }>(`products/${id}`);
+  }
+  private async syncRequest<T>(path: string): Promise<T> {
+    try {
+      return await this.request<T>("GET", `/sync/${path}`);
+    } catch (e) {
+      if (e instanceof PrintfulError && e.status === 400) return this.request<T>("GET", `/store/${path}`);
+      throw e;
+    }
   }
   catalogProducts(categoryId?: number) {
     return this.request("GET", `/products${categoryId ? `?category_id=${categoryId}` : ""}`);
