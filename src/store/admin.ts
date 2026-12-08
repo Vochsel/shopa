@@ -5,6 +5,10 @@ import { esc, formatMoney, id, parseJson, sanitizeHtml, slugify } from "../lib/u
 import { all, first, getSetting, loadProduct, loadProducts, logEvent, run, setSetting, shopSettings } from "./db.ts";
 import type { Env } from "./env.ts";
 import { fulfilOrder } from "./commerce.ts";
+import { MANUAL_TRANSITIONS, REVENUE_STATUSES, transition, type OrderStatus } from "./orders.ts";
+
+// Revenue counts every order the customer has paid for, net of refunds (refunded ones net to ~0).
+const REVENUE_SQL = [...REVENUE_STATUSES, "refunded"].map((s) => `'${s}'`).join(",");
 
 const json = (data: unknown, status = 200) => Response.json(data, { status });
 const now = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
@@ -150,13 +154,13 @@ export async function adminApi(env: Env, req: Request, path: string): Promise<Re
     switch (seg[0]) {
       case "summary": {
         const sales = (days: number) =>
-          first(db, `SELECT COUNT(*) AS orders, COALESCE(SUM(total),0) AS revenue, COALESCE(SUM(pod_cost),0) AS pod_cost FROM orders WHERE status IN ('paid','fulfilling','shipped','delivered') AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now',?)`, `-${days} days`);
+          first(db, `SELECT COUNT(*) AS orders, COALESCE(SUM(total - refunded_total),0) AS revenue, COALESCE(SUM(refunded_total),0) AS refunded, COALESCE(SUM(pod_cost),0) AS pod_cost FROM orders WHERE status IN (${REVENUE_SQL}) AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now',?)`, `-${days} days`);
         return json({
           shop: { name: shop.name, currency: shop.currency },
           products: await first(db, "SELECT SUM(status='active') AS active, SUM(status='draft') AS draft FROM products"),
           sales_7d: await sales(7),
           sales_30d: await sales(30),
-          needs_attention: await all(db, "SELECT id, number, status, last_error, created_at FROM orders WHERE status IN ('failed','on_hold') OR (status = 'fulfilling' AND pod_status = 'draft') ORDER BY created_at DESC LIMIT 20"),
+          needs_attention: await all(db, "SELECT id, number, status, pod_status, last_error, created_at FROM orders WHERE status IN ('failed','on_hold','pod_cancelled') OR (status = 'fulfilling' AND pod_status = 'draft') OR (status = 'paid' AND fulfil_attempts > 0) OR (status = 'submitting' AND updated_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-15 minutes')) ORDER BY created_at DESC LIMIT 20"),
           pending_approvals: await all(db, "SELECT id, tool, summary, cost, created_at FROM approvals WHERE status = 'pending' ORDER BY created_at"),
           customers: await first(db, "SELECT COUNT(*) AS total, SUM(accepts_marketing) AS subscribed FROM customers"),
           integrations: {
@@ -285,7 +289,14 @@ export async function adminApi(env: Env, req: Request, path: string): Promise<Re
         if (!order) return json({ error: "order not found" }, 404);
         if (m === "GET") return json(order);
         if (m === "PATCH") {
-          await run(db, `UPDATE orders SET notes = COALESCE(?, notes), status = COALESCE(?, status), updated_at = ${now} WHERE id = ?`, body.notes ?? null, body.status ?? null, order.id);
+          if (body.status != null && body.status !== order.status) {
+            const from = MANUAL_TRANSITIONS[body.status as OrderStatus];
+            if (!from) return json({ error: `status can only be set by hand to: ${Object.keys(MANUAL_TRANSITIONS).join(", ")}` }, 400);
+            if (body.status === "cancelled" && order.pod_order_id) return json({ error: "order already has a print-on-demand order; cancel or refund it instead" }, 400);
+            if (!(await transition(db, order.id, from, body.status))) return json({ error: `can't go from ${order.status} to ${body.status}` }, 409);
+            await logEvent(db, "order.status", `Order #${order.number}: ${order.status} → ${body.status}`, { orderId: order.id }, "agent");
+          }
+          if (body.notes != null) await run(db, `UPDATE orders SET notes = ?, updated_at = ${now} WHERE id = ?`, body.notes, order.id);
           return json({ ok: true });
         }
         if (m === "POST" && seg[2] === "fulfil") return json(await fulfilOrder(env, order.id));
@@ -298,7 +309,13 @@ export async function adminApi(env: Env, req: Request, path: string): Promise<Re
         }
         if (m === "POST" && seg[2] === "refund") {
           if (!order.stripe_payment_intent || !env.STRIPE_SECRET_KEY) return json({ error: "nothing to refund" }, 400);
-          const r = await new Stripe(env.STRIPE_SECRET_KEY).refund(order.stripe_payment_intent, body.amount, body.reason);
+          const remaining = order.total - (order.refunded_total ?? 0);
+          const amount = body.amount == null ? undefined : Math.floor(Number(body.amount));
+          if (remaining <= 0) return json({ error: "already refunded in full" }, 400);
+          if (amount != null && !(amount > 0 && amount <= remaining)) return json({ error: `amount must be between 1 and ${remaining}` }, 400);
+          // Same order + amount + refund state = same key, so a double-run approval refunds once.
+          const key = String(body.idempotency_key ?? `refund-${order.id}-${amount ?? "full"}-${order.refunded_total ?? 0}`);
+          const r = await new Stripe(env.STRIPE_SECRET_KEY).refund(order.stripe_payment_intent, amount, body.reason, key);
           await logEvent(db, "order.refund_requested", `Refund for #${order.number}: ${formatMoney(r.amount, order.currency)}`, { orderId: order.id, refund: r.id }, "agent");
           return json({ ok: true, refund: r.id, amount: r.amount });
         }
@@ -435,7 +452,7 @@ export async function adminPage(env: Env, req: Request): Promise<Response> {
   const approvals = await all(env.DB, "SELECT * FROM approvals WHERE status = 'pending' ORDER BY created_at");
   const orders = await all(env.DB, "SELECT * FROM orders WHERE status != 'pending' ORDER BY created_at DESC LIMIT 25");
   const events = await all(env.DB, "SELECT * FROM events ORDER BY id DESC LIMIT 40");
-  const s30 = await first(env.DB, "SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS rev FROM orders WHERE status IN ('paid','fulfilling','shipped','delivered') AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days')");
+  const s30 = await first(env.DB, `SELECT COUNT(*) AS n, COALESCE(SUM(total - refunded_total),0) AS rev FROM orders WHERE status IN (${REVENUE_SQL}) AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days')`);
   return html(`<h1>${esc(shop.name)} <small>admin</small></h1>
 <p>Last 30 days: <b>${s30.n}</b> orders, <b>${money(s30.rev)}</b> revenue.</p>
 <h2>Waiting for you (${approvals.length})</h2>

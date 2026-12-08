@@ -1,19 +1,27 @@
 // Test doubles: D1 on node:sqlite, R2 in memory, and a fetch router that fakes
 // Stripe, Printful, Resend and a Shopify store while sending store traffic to the Worker.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import type { D1Like, D1Prepared, Env, R2Like } from "../src/store/env.ts";
 import { handle } from "../src/store/index.ts";
 
+const tick = () => new Promise<void>((r) => setImmediate(r));
+
 export function d1(): D1Like {
   const db = new DatabaseSync(":memory:");
-  db.exec(readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8"));
+  const dir = new URL("../migrations/", import.meta.url);
+  for (const f of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) db.exec(readFileSync(new URL(f, dir), "utf8"));
   const norm = (v: unknown) => (v === undefined ? null : typeof v === "boolean" ? (v ? 1 : 0) : v);
   const prep = (sql: string, params: unknown[] = []): D1Prepared => ({
     bind: (...p) => prep(sql, p),
-    all: async () => ({ results: db.prepare(sql).all(...(params.map(norm) as any[])) as any[] }),
-    first: async () => (db.prepare(sql).get(...(params.map(norm) as any[])) as any) ?? null,
-    run: async () => (db.prepare(sql).run(...(params.map(norm) as any[])), { results: [] }),
+    // Real D1 is a network hop per query; yield so concurrent requests interleave like they do in production.
+    all: async () => (await tick(), { results: db.prepare(sql).all(...(params.map(norm) as any[])) as any[] }),
+    first: async () => (await tick(), (db.prepare(sql).get(...(params.map(norm) as any[])) as any) ?? null),
+    run: async () => {
+      await tick();
+      const r = db.prepare(sql).run(...(params.map(norm) as any[]));
+      return { results: [], meta: { changes: Number(r.changes) } };
+    },
   });
   return { prepare: (sql) => prep(sql), batch: async (s) => Promise.all(s.map((x) => x.run())) };
 }
@@ -65,6 +73,7 @@ export interface Call {
   method: string;
   url: string;
   body: any;
+  headers: Record<string, string>;
 }
 
 /** Install a fake global fetch. Returns recorded third-party calls. */
@@ -83,7 +92,7 @@ export function fakeInternet(env: Env, extra: (url: URL, init: RequestInit | und
     } catch {
       body = Object.fromEntries(new URLSearchParams(raw));
     }
-    calls.push({ method: req.method, url: req.url, body });
+    calls.push({ method: req.method, url: req.url, body, headers: Object.fromEntries(req.headers) });
     const custom = await extra(url, init);
     if (custom) return custom;
     if (url.host === "api.stripe.com") {

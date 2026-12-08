@@ -161,7 +161,7 @@ export function storeTools({ store }: ToolContext) {
     tool({
       name: "list_orders",
       risk: "read",
-      description: "Recent orders, newest first. Filter by status: pending, paid, fulfilling, shipped, delivered, cancelled, refunded, failed, on_hold.",
+      description: "Recent orders, newest first. Filter by status: pending, paid, submitting, fulfilling, shipped, delivered, refunded, failed (paid, fulfilment failed), on_hold, pod_cancelled, cancelled, checkout_failed, payment_failed. refunded_total shows partial refunds.",
       parameters: obj({ status: opt(str()), limit: opt(int()) }),
       execute: async (_id, p) => {
         const q = new URLSearchParams();
@@ -181,7 +181,7 @@ export function storeTools({ store }: ToolContext) {
     tool({
       name: "retry_fulfilment",
       risk: "write",
-      description: "Send a paid order to print-on-demand again (after fixing a mapping or address). Creates a Printful draft unless auto-confirm is on.",
+      description: "Send a paid order (status paid, failed or on_hold, with no Printful order yet) to print-on-demand again, after fixing a mapping or address. Picks up variant mappings added since the order. Creates a Printful draft unless auto-confirm is on. If the order already has a Printful order, fix it in Printful instead.",
       parameters: obj({ id: str() }),
       execute: async (_id, p) => ok(await store.post(`/orders/${encodeURIComponent(p.id)}/fulfil`)),
     }),
@@ -212,7 +212,7 @@ export function storeTools({ store }: ToolContext) {
     tool({
       name: "note_order",
       risk: "write",
-      description: "Add an internal note to an order, or set its status (e.g. delivered).",
+      description: "Add an internal note to an order. Status can only be set by hand to 'delivered' (from shipped) or 'cancelled' (unpaid, or paid with no print order yet: refund it too). Everything else changes through payments and fulfilment.",
       parameters: obj({ id: str(), notes: opt(str()), status: opt(str()) }),
       execute: async (_id, p) => ok(await store.patch(`/orders/${encodeURIComponent(p.id)}`, p)),
     }),
