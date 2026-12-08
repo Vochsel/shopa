@@ -104,3 +104,19 @@ test("test-mode payments are fulfilled (to check the flow) but not counted as re
   assert.equal((await admin("GET", "/summary")).sales_30d.orders, 0);
   assert.equal((await admin("GET", "/customers")).length, 0);
 });
+
+test("test mode never prints: Printful drafts only, confirm refused, storefront says so", async () => {
+  env.STRIPE_SECRET_KEY = "sk_test_x";
+  env.POD_AUTO_CONFIRM = "true";
+  const { order } = await pay(false);
+  const create = net.calls.find((c) => c.url.startsWith("https://api.printful.com/orders?"));
+  assert.ok(create?.url.endsWith("confirm=false"), "auto-confirm is ignored for test payments");
+  assert.equal(order.pod_status, "draft");
+  const r = await fetch(`${STORE}/api/admin/orders/${order.id}/confirm-pod`, { method: "POST", headers: { Authorization: "Bearer test-admin-token" } });
+  assert.equal(r.status, 400);
+  assert.match(((await r.json()) as any).error, /test-mode payment/);
+  assert.match(await (await fetch(`${STORE}/`)).text(), /Test mode: nothing is charged or printed/);
+
+  env.STRIPE_SECRET_KEY = "sk_live_x";
+  assert.doesNotMatch(await (await fetch(`${STORE}/`)).text(), /Test mode/);
+});
