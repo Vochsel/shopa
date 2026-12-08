@@ -399,7 +399,9 @@ export async function fulfilOrder(env: Env, orderId: string): Promise<{ ok: bool
   // Claim the order. Anyone else (webhook replay, cron, agent) now sees 'submitting' and backs off.
   if (!(await transition(env.DB, orderId, FULFILLABLE, "submitting"))) return { ok: false, message: "already being sent to print-on-demand" };
   const pf = new Printful(env.PRINTFUL_TOKEN, env.PRINTFUL_STORE_ID);
-  const confirm = env.POD_AUTO_CONFIRM === "true";
+  // Test-mode payments are never printed: they stay as Printful drafts, which cost nothing.
+  const test = order.livemode === 0;
+  const confirm = env.POD_AUTO_CONFIRM === "true" && !test;
   try {
     let pod: any = null;
     try {
@@ -440,13 +442,13 @@ export async function fulfilOrder(env: Env, orderId: string): Promise<{ ok: bool
       cost,
       orderId,
     );
-    await logEvent(env.DB, "order.sent_to_pod", `Order #${order.number} sent to Printful (${podStatus})`, { orderId, podOrderId: pod.id, cost });
+    await logEvent(env.DB, "order.sent_to_pod", `Order #${order.number} sent to Printful (${podStatus})${test ? ": test order, kept as a draft. Delete it in Printful when you're done." : ""}`, { orderId, podOrderId: pod.id, cost, test });
     const now = await first(env.DB, "SELECT * FROM orders WHERE id = ?", orderId);
     if (now.status !== "fulfilling") {
       await cancelPodOrder(env, now, `the order became ${now.status} while it was being sent to Printful`);
       return { ok: false, message: `order became ${now.status} during submission` };
     }
-    if (!confirm) {
+    if (!confirm && !test) {
       await alertOwner(env, `Order #${order.number} is waiting as a Printful draft`, `<p>Auto-confirm is off, so Printful won't print it until you (or the agent, with approval) confirm draft ${esc(pod.id)}.</p>`);
     }
     return { ok: true, message: `sent to Printful as ${pod.id}` };

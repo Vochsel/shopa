@@ -155,6 +155,8 @@ export interface ShippingRate {
 }
 
 export interface ShopSettings {
+  /** True when Stripe has a test key: the storefront says so, and orders are never printed. */
+  testMode: boolean;
   name: string;
   currency: string;
   locale: string;
@@ -200,6 +202,7 @@ export async function shopSettings(env: Env): Promise<ShopSettings> {
   const s = await getSetting<Partial<ShopSettings>>(env.DB, "shop", {});
   const currency = (s.currency ?? env.CURRENCY ?? "USD").toUpperCase();
   return {
+    testMode: /^(sk|rk)_test_/.test(env.STRIPE_SECRET_KEY ?? ""),
     name: s.name ?? env.SHOP_NAME ?? "Shop",
     currency,
     locale: s.locale ?? "en-AU",

@@ -78,6 +78,7 @@ select{appearance:none;padding-right:36px;background-image:linear-gradient(45deg
 .label{display:block;font-size:12px;color:var(--muted);margin:0 0 8px;letter-spacing:.02em}
 /* announcement + header */
 .ann{font-size:12px;letter-spacing:.03em;text-align:center;padding:9px 16px;border-bottom:1px solid var(--line);color:var(--muted)}
+.ann.test{background:var(--fg);color:var(--bg);border:0}
 header.site{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-bottom:1px solid transparent;transition:border-color .2s}
 header.site.scrolled{border-bottom-color:var(--line)}
 .hd{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;height:68px}
@@ -278,7 +279,7 @@ badge(){const n=Object.values(cart.get()).reduce((a,b)=>a+b,0);document.querySel
 </head>
 <body>
 <a class="sr" href="#main">Skip to content</a>
-${shop.announcement ? `<div class="ann">${esc(shop.announcement)}</div>` : ""}
+${shop.testMode ? `<div class="ann test" role="note">Test mode: nothing is charged or printed. Pay with card 4242 4242 4242 4242, any future date and CVC.</div>` : shop.announcement ? `<div class="ann">${esc(shop.announcement)}</div>` : ""}
 <header class="site"><div class="wrap hd">
   <div><button class="menu" aria-expanded="false" aria-controls="nav">Menu</button><nav class="nav" id="nav" aria-label="Main">${shop.nav.map(navLink).join("")}</nav></div>
   <a class="brand" href="/" aria-label="${esc(shop.name)} home">${logo ? `<img src="${esc(logo)}" alt="${esc(shop.name)}">` : esc(shop.name)}</a>

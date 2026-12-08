@@ -24,7 +24,7 @@ export async function healthChecks(env: Env): Promise<Problem[]> {
   };
   await orders("unsent", "urgent", "paid more than 2 hours ago and not sent to Printful", `status IN ('paid','submitting') AND pod_order_id IS NULL AND updated_at < ${ago("-2 hours")}`);
   await orders("needs_action", "urgent", "need a decision (failed, on hold, or cancelled by Printful)", `status IN ('failed','on_hold','pod_cancelled')`);
-  await orders("stale_drafts", "warn", "waiting as Printful drafts for over a day (confirm them, or turn on POD_AUTO_CONFIRM)", `status = 'fulfilling' AND pod_status = 'draft' AND updated_at < ${ago("-1 day")}`);
+  await orders("stale_drafts", "warn", "waiting as Printful drafts for over a day (confirm them, or turn on POD_AUTO_CONFIRM)", `status = 'fulfilling' AND pod_status = 'draft' AND COALESCE(livemode, 1) = 1 AND updated_at < ${ago("-1 day")}`);
   await orders("slow_production", "warn", "in production for over 10 days with no shipment", `status = 'fulfilling' AND COALESCE(pod_status,'') != 'draft' AND updated_at < ${ago("-10 days")}`);
 
   const webhookErrors = await first(db, `SELECT COUNT(*) AS n FROM events WHERE type IN ('webhook.error','webhook.mode_mismatch') AND ts >= ${ago("-1 day")}`);

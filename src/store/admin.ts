@@ -376,6 +376,7 @@ export async function adminApi(env: Env, req: Request, path: string, role: Role 
           const ok = await approvalFor(db, role, req, "confirm_print_order", isThisOrder);
           if (ok.error) return ok.error;
           if (!order.pod_order_id || !env.PRINTFUL_TOKEN) return json({ error: "no draft to confirm" }, 400);
+          if (order.livemode === 0) return json({ error: "This was a test-mode payment, so it isn't printed. Delete the draft in Printful instead." }, 400);
           const r = await new Printful(env.PRINTFUL_TOKEN, env.PRINTFUL_STORE_ID).confirmOrder(order.pod_order_id);
           await run(db, "UPDATE orders SET pod_status = ? WHERE id = ?", r.status ?? "pending", order.id);
           await logEvent(db, "order.pod_confirmed", `Printful order for #${order.number} confirmed`, { orderId: order.id }, "agent");
