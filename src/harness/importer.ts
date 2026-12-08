@@ -12,6 +12,7 @@ export interface ImportReport {
   collections: number;
   pages: number;
   posts: number;
+  policies: number;
   customers: number;
   redirects: number;
   warnings: string[];
@@ -19,29 +20,95 @@ export interface ImportReport {
 
 const ADMIN_VERSION = "2025-10";
 
-// Shopify storefront JSON endpoints rate-limit bursts with 429 + Retry-After (often 60s).
-async function getJson(f: typeof fetch, url: string, headers: Record<string, string> = {}) {
+export interface Fetcher {
+  fetch: typeof fetch;
+  sleep: (ms: number) => Promise<void>;
+  /** Total time to spend waiting out rate limits before giving up. */
+  maxWaitMs: number;
+  waited: number;
+}
+
+/**
+ * GET JSON, retrying 429/5xx. Shopify's storefront JSON rate-limits bursts with 429 +
+ * Retry-After (often 60s): honour it (up to 60s a time), back off exponentially otherwise,
+ * and stop once maxWaitMs of waiting is used up.
+ */
+async function getRes(ft: Fetcher, url: string, headers: Record<string, string> = {}): Promise<{ data: any; res: Response }> {
   for (let attempt = 0; ; attempt++) {
-    const res = await f(url, { headers: { Accept: "application/json", "User-Agent": "shopa-migrate", ...headers } });
-    if ((res.status === 429 || res.status >= 500) && attempt < 8) {
+    const res = await ft.fetch(url, { headers: { Accept: "application/json", "User-Agent": "shopa-migrate", ...headers } });
+    if ((res.status === 429 || res.status >= 500) && attempt < 10) {
       await res.body?.cancel();
-      const wait = Math.min(Number(res.headers.get("retry-after")) || 60, 2 ** attempt);
-      await new Promise((r) => setTimeout(r, wait * 1000));
+      const retryAfter = Number(res.headers.get("retry-after"));
+      const ms = Math.min(60, retryAfter > 0 ? retryAfter : 2 ** attempt) * 1000;
+      if (ft.waited + ms > ft.maxWaitMs) throw new Error(`${url}: still rate-limited (${res.status}) after waiting ${Math.round(ft.waited / 1000)}s. Try again later.`);
+      ft.waited += ms;
+      await ft.sleep(ms);
       continue;
     }
-    if (!res.ok) throw new Error(`${url}: ${res.status}`);
-    return res.json() as Promise<any>;
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      throw new Error(`${url}: ${res.status}${res.status === 401 || res.status === 403 ? ` (${body.slice(0, 200) || "check the token and its scopes"})` : ""}`);
+    }
+    return { data: await res.json(), res };
   }
+}
+const getJson = async (ft: Fetcher, url: string, headers: Record<string, string> = {}) => (await getRes(ft, url, headers)).data;
+
+export const SHOPIFY_SCOPES = ["read_products", "read_content", "read_online_store_navigation", "read_customers", "read_legal_policies"];
+
+export interface ShopifyAdmin {
+  token: string;
+  /** The *.myshopify.com domain the Admin API lives on. */
+  shop: string;
+  scopes?: string[];
+}
+
+/**
+ * Admin API credentials, from either a legacy custom-app token (SHOPIFY_ADMIN_TOKEN) or a
+ * Dev Dashboard app's client id + secret (client_credentials grant, 24h tokens).
+ */
+export async function shopifyAdmin(env: Record<string, string | undefined>, domain: string, f: typeof fetch = fetch): Promise<ShopifyAdmin | undefined> {
+  const shop = (env.SHOPIFY_STORE || domain).replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  if (env.SHOPIFY_ADMIN_TOKEN) return { token: env.SHOPIFY_ADMIN_TOKEN, shop };
+  if (!env.SHOPIFY_CLIENT_ID || !env.SHOPIFY_CLIENT_SECRET) return undefined;
+  if (!/\.myshopify\.com$/.test(shop)) throw new Error("Set SHOPIFY_STORE to the store's xxx.myshopify.com domain (Shopify admin → Settings → Domains) to use SHOPIFY_CLIENT_ID/SECRET.");
+  const res = await f(`https://${shop}/admin/oauth/access_token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    body: new URLSearchParams({ grant_type: "client_credentials", client_id: env.SHOPIFY_CLIENT_ID, client_secret: env.SHOPIFY_CLIENT_SECRET }),
+  });
+  const body: any = await res.json().catch(() => ({}));
+  if (!res.ok || !body.access_token) {
+    const code = String(body.error ?? body.errors ?? res.status);
+    if (/app_not_installed/i.test(code) || /not installed/i.test(String(body.error_description ?? ""))) {
+      throw new Error(`The Shopify app isn't installed on ${shop}. In the Dev Dashboard, open the app → Install app → pick this store, then retry.`);
+    }
+    throw new Error(`Shopify token request failed (${res.status} ${code}${body.error_description ? `: ${body.error_description}` : ""}). Check SHOPIFY_CLIENT_ID / SHOPIFY_CLIENT_SECRET.`);
+  }
+  return { token: body.access_token, shop, scopes: String(body.scope ?? "").split(",").map((x) => x.trim()).filter(Boolean) };
 }
 
 export async function importShopify(
   store: StoreClient,
-  opts: { domain: string; currency: string; adminToken?: string; status?: "active" | "draft"; fetch?: typeof fetch; log?: (s: string) => void },
+  opts: {
+    domain: string;
+    currency: string;
+    admin?: ShopifyAdmin;
+    /** @deprecated use admin */
+    adminToken?: string;
+    status?: "active" | "draft";
+    fetch?: typeof fetch;
+    sleep?: (ms: number) => Promise<void>;
+    maxWaitMs?: number;
+    log?: (s: string) => void;
+  },
 ): Promise<ImportReport> {
-  const f = opts.fetch ?? fetch;
+  const ft: Fetcher = { fetch: opts.fetch ?? fetch, sleep: opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))), maxWaitMs: opts.maxWaitMs ?? 15 * 60_000, waited: 0 };
+  const f = ft;
   const log = opts.log ?? (() => {});
   const base = `https://${opts.domain.replace(/^https?:\/\//, "").replace(/\/$/, "")}`;
-  const r: ImportReport = { products: 0, variants: 0, images: 0, collections: 0, pages: 0, posts: 0, customers: 0, redirects: 0, warnings: [] };
+  const adminCreds = opts.admin ?? (opts.adminToken ? { token: opts.adminToken, shop: base.slice(8) } : undefined);
+  const r: ImportReport = { products: 0, variants: 0, images: 0, collections: 0, pages: 0, posts: 0, policies: 0, customers: 0, redirects: 0, warnings: [] };
 
   // ---- products (public JSON, no token needed) ----
   const products: any[] = [];
@@ -125,15 +192,30 @@ export async function importShopify(
     r.warnings.push(`collections: ${e.message}`);
   }
 
-  // ---- Admin API extras (pages, blog, redirects, customers) ----
-  if (opts.adminToken) {
-    const admin = (path: string) => getJson(f, `${base}/admin/api/${ADMIN_VERSION}/${path}`, { "X-Shopify-Access-Token": opts.adminToken! });
-    try {
+  // ---- Admin API extras (pages, blog, policies, redirects, customers) ----
+  if (adminCreds) {
+    const adminBase = `https://${adminCreds.shop}/admin/api/${ADMIN_VERSION}`;
+    const auth = { "X-Shopify-Access-Token": adminCreds.token };
+    const admin = (path: string) => getJson(f, `${adminBase}/${path}`, auth);
+    if (adminCreds.scopes) {
+      const missing = SHOPIFY_SCOPES.filter((sc) => !adminCreds.scopes!.includes(sc));
+      if (missing.length) r.warnings.push(`Shopify app is missing scopes: ${missing.join(", ")}. Add them in the Dev Dashboard, release a new version, and reinstall.`);
+    }
+    const section = async (name: string, fn: () => Promise<void>) => {
+      try {
+        await fn();
+      } catch (e: any) {
+        r.warnings.push(`${name}: ${e.message}`);
+      }
+    };
+    await section("pages", async () => {
       const { pages } = await admin("pages.json?limit=250");
       for (const p of pages ?? []) {
         await store.post("/pages", { handle: p.handle, title: p.title, body_html: p.body_html ?? "", published: !!p.published_at, published_at: p.published_at ?? undefined });
         r.pages++;
       }
+    });
+    await section("blog", async () => {
       const { blogs } = await admin("blogs.json");
       for (const b of blogs ?? []) {
         const { articles } = await admin(`blogs/${b.id}/articles.json?limit=250`);
@@ -146,17 +228,36 @@ export async function importShopify(
           r.redirects++;
         }
       }
+    });
+    // Policies (refund, privacy, terms, shipping…) become pages; their old /policies/ URLs redirect.
+    await section("policies", async () => {
+      const { policies } = await admin("policies.json");
+      const redirects: { from: string; to: string }[] = [];
+      for (const p of policies ?? []) {
+        if (!p.body?.trim()) continue;
+        const handle = String(p.handle ?? p.title).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+        await store.post("/pages", { handle, title: p.title, body_html: p.body, published: true });
+        redirects.push({ from: `/policies/${handle}`, to: `/pages/${handle}` });
+        r.policies++;
+      }
+      if (redirects.length) {
+        await store.post("/redirects", redirects);
+        r.redirects += redirects.length;
+      }
+    });
+    await section("redirects", async () => {
       const { redirects } = await admin("redirects.json?limit=250");
       if (redirects?.length) {
         await store.post("/redirects", redirects.map((x: any) => ({ from: x.path, to: x.target })));
         r.redirects += redirects.length;
       }
-      // Customers: keep marketing consent exactly as Shopify recorded it.
+    });
+    // Customers: keep marketing consent exactly as Shopify recorded it.
+    await section("customers", async () => {
       let url = `customers.json?limit=250`;
       for (let i = 0; i < 100 && url; i++) {
-        const res = await f(`${base}/admin/api/${ADMIN_VERSION}/${url}`, { headers: { "X-Shopify-Access-Token": opts.adminToken } });
-        const { customers } = (await res.json()) as any;
-        const batch = (customers ?? [])
+        const { data, res } = await getRes(f, `${adminBase}/${url}`, auth);
+        const batch = (data.customers ?? [])
           .filter((c: any) => c.email)
           .map((c: any) => ({
             email: c.email,
@@ -172,11 +273,9 @@ export async function importShopify(
         const next = /<[^>]*page_info=([^&>]+)[^>]*>;\s*rel="next"/.exec(res.headers.get("link") ?? "")?.[1];
         url = next ? `customers.json?limit=250&page_info=${next}` : "";
       }
-    } catch (e: any) {
-      r.warnings.push(`admin API: ${e.message} (check the token's scopes: read_content, read_online_store_navigation, read_customers)`);
-    }
+    });
   } else {
-    r.warnings.push("No SHOPIFY_ADMIN_TOKEN: pages, blog posts, redirects and customers were not imported. Products, images and collections were.");
+    r.warnings.push("No Shopify Admin access (SHOPIFY_CLIENT_ID + SHOPIFY_CLIENT_SECRET + SHOPIFY_STORE, or a legacy SHOPIFY_ADMIN_TOKEN): pages, blog posts, policies, redirects and customers were not imported. Products, images and collections were.");
   }
   await store.event("migration.shopify", `Imported ${r.products} products, ${r.images} images, ${r.collections} collections from ${opts.domain}`, r);
   return r;
