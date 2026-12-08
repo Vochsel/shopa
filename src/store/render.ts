@@ -1,7 +1,10 @@
 // Server-rendered storefront. Plain HTML + a little inline JS for the cart.
 // URL shapes mirror Shopify's (/products/x, /collections/x, /pages/x, /blogs/news/x)
 // so a migrated store keeps its links and search rankings.
-import { esc, formatMoney, stripHtml, sanitizeHtml } from "../lib/util.ts";
+import { esc, formatMoney, safeUrl, stripHtml, sanitizeHtml } from "../lib/util.ts";
+
+/** Settings URLs are agent-editable: only relative or http(s)/mailto/tel ever reach an href. */
+const href = (u: unknown) => esc(safeUrl(u) ?? "#");
 import type { Image, Product, ShopSettings } from "./db.ts";
 
 export interface PageMeta {
@@ -110,15 +113,15 @@ ${shop.announcement ? `<div class="bar">${esc(shop.announcement)}</div>` : ""}
 <div class="wrap">
 <header class="site">
   <a class="logo" href="/">${esc(shop.name)}</a>
-  <nav>${shop.nav.map((n) => `<a href="${esc(n.url)}">${esc(n.title)}</a>`).join("")}<a href="/cart">Cart (<span data-cart-count>0</span>)</a></nav>
+  <nav>${shop.nav.map((n) => `<a href="${href(n.url)}">${esc(n.title)}</a>`).join("")}<a href="/cart">Cart (<span data-cart-count>0</span>)</a></nav>
 </header>
 <main>${body}</main>
 <footer class="site">
   <form data-subscribe style="margin-bottom:16px"><label>Get new designs by email <input type="email" name="email" required placeholder="you@example.com" autocomplete="email"></label><input name="website" tabindex="-1" autocomplete="off" style="position:absolute;left:-9999px" aria-hidden="true"> <button class="btn">Subscribe</button> <span class="muted" data-subscribe-msg></span></form>
   <script>document.querySelector("[data-subscribe]").onsubmit=async e=>{e.preventDefault();const f=e.target,m=f.querySelector("[data-subscribe-msg]");const r=await fetch("/api/subscribe",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({email:f.email.value,website:f.website.value})}).then(r=>r.json()).catch(()=>({error:"Network error"}));m.textContent=r.message||r.error||""}</script>
-  <div>${shop.footerNav.map((n) => `<a href="${esc(n.url)}">${esc(n.title)}</a>`).join("")}</div>
+  <div>${shop.footerNav.map((n) => `<a href="${href(n.url)}">${esc(n.title)}</a>`).join("")}</div>
   <div>© ${new Date().getUTCFullYear()} ${esc(shop.name)}${Object.entries(shop.social)
-    .map(([k, v]) => ` · <a href="${esc(v)}" rel="me">${esc(k)}</a>`)
+    .map(([k, v]) => ` · <a href="${href(v)}" rel="me">${esc(k)}</a>`)
     .join("")}</div>
 </footer>
 </div>
@@ -151,7 +154,7 @@ export function productGrid(products: Product[], shop: ShopSettings): string {
 export function homePage(shop: ShopSettings, products: Product[]): string {
   const h = shop.home;
   return `<section class="hero"><h1>${esc(h.heroTitle)}</h1>${h.heroText ? `<p>${esc(h.heroText)}</p>` : ""}</section>
-${h.heroImage ? `<img src="${esc(h.heroImage)}" alt="" style="width:100%;margin-bottom:32px">` : ""}
+${h.heroImage && safeUrl(h.heroImage, "image") ? `<img src="${esc(safeUrl(h.heroImage, "image"))}" alt="" style="width:100%;margin-bottom:32px">` : ""}
 ${productGrid(products, shop)}`;
 }
 
@@ -243,7 +246,8 @@ async function draw(){const c=cart.get();const ids=Object.keys(c);
 if(!ids.length){body.innerHTML='<p class="muted">Your cart is empty. <a href="/collections/all">Keep shopping</a></p>';document.querySelector("[data-checkout]").style.display="none";return}
 const r=await fetch("/api/cart",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({items:ids.map(id=>({variant_id:id,quantity:c[id]}))})}).then(r=>r.json());
 const known=new Set(r.lines.map(l=>l.variant_id));ids.filter(i=>!known.has(i)).forEach(i=>cart.add(i,-c[i]));
-body.innerHTML='<table class="cart">'+r.lines.map(l=>'<tr><td>'+(l.image?'<img src="'+l.image+'" alt="">':'')+'</td><td><a href="/products/'+l.handle+'">'+l.title+'</a><div class="muted">'+(l.variant_title==="Default"?"":l.variant_title)+'</div></td><td><button class="btn" style="padding:4px 12px" data-dec="'+l.variant_id+'">−</button> '+l.quantity+' <button class="btn" style="padding:4px 12px" data-inc="'+l.variant_id+'">+</button></td><td style="text-align:right">'+l.line_total_formatted+'</td></tr>').join("")+'</table><p style="text-align:right;font-size:20px">Subtotal '+r.subtotal_formatted+'</p><p class="muted" style="text-align:right">Shipping and taxes calculated at checkout.</p>';
+const h=s=>String(s??"").replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
+body.innerHTML='<table class="cart">'+r.lines.map(l=>'<tr><td>'+(l.image?'<img src="'+h(l.image)+'" alt="">':'')+'</td><td><a href="/products/'+h(encodeURIComponent(l.handle))+'">'+h(l.title)+'</a><div class="muted">'+(l.variant_title==="Default"?"":h(l.variant_title))+'</div></td><td><button class="btn" style="padding:4px 12px" data-dec="'+h(l.variant_id)+'">−</button> '+h(l.quantity)+' <button class="btn" style="padding:4px 12px" data-inc="'+h(l.variant_id)+'">+</button></td><td style="text-align:right">'+h(l.line_total_formatted)+'</td></tr>').join("")+'</table><p style="text-align:right;font-size:20px">Subtotal '+h(r.subtotal_formatted)+'</p><p class="muted" style="text-align:right">Shipping and taxes calculated at checkout.</p>';
 body.querySelectorAll("[data-dec]").forEach(b=>b.onclick=()=>{cart.add(b.dataset.dec,-1);draw()});
 body.querySelectorAll("[data-inc]").forEach(b=>b.onclick=()=>{cart.add(b.dataset.inc,1);draw()});
 document.querySelector("[data-checkout]").style.display=""}
