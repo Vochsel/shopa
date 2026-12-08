@@ -50,7 +50,7 @@ npx shopa chat
 
 ## Going live
 
-`npx shopa setup` does the Cloudflare side end to end and is safe to re-run: creates the D1 database and R2 bucket, applies migrations, deploys the Worker, uploads secrets from `.env`, registers the Stripe webhook and the Printful webhooks, and writes `SHOPA_STORE_URL` / `SHOPA_ADMIN_TOKEN` back into `.env`. Then run the agent somewhere that stays on:
+`npx shopa setup` does the Cloudflare side end to end and is safe to re-run: creates the D1 database and R2 bucket, applies migrations, deploys the Worker, uploads secrets from `.env`, registers (or re-points) the Stripe webhook and the Printful webhooks, and writes `SHOPA_STORE_URL`, `SHOPA_ADMIN_TOKEN` (owner) and `SHOPA_AGENT_TOKEN` (agent) back into `.env`. `npx shopa setup --env staging` does the same for a separate test-mode staging store (`.env.staging`, `[env.staging]`); `.github/workflows/deploy.yml` deploys staging on every push and production on demand. Then run the agent somewhere that stays on:
 
 - `npx shopa autopilot` on any always-on machine (routines on schedule + approved actions), or
 - `npx shopa tick` from cron / the included GitHub Action (`.github/workflows/autopilot.yml`, use API keys there).
@@ -71,7 +71,7 @@ shopa autopilot               run forever
 shopa approvals               what's waiting for you
 shopa import shopify <domain> products, images, collections (+ pages, blog, redirects, customers with SHOPIFY_ADMIN_TOKEN)
 shopa import printful         copy Printful variant mapping + print files from the Shopify-linked Printful store
-shopa setup                   provision / update Cloudflare + webhooks
+shopa setup [--env staging]   provision / update Cloudflare + webhooks
 ```
 
 ## Configuration

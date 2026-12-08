@@ -1,4 +1,6 @@
-# Cloudflare Worker for the storefront. `shopa deploy` (or `npm run deploy`) uses this.
+# Cloudflare Worker for the storefront. `shopa setup` (or `npm run deploy`) uses this.
+# The top level is PRODUCTION. [env.staging] below is a separate Worker, database and bucket
+# for test-mode checkouts: `shopa setup --env staging` (secrets in .env.staging).
 name = "shopa"
 main = "src/store/index.ts"
 compatibility_date = "2025-11-01"
@@ -31,3 +33,25 @@ crons = ["*/30 * * * *"]
 # [[routes]]
 # pattern = "unprompted.clothing"
 # custom_domain = true
+
+# ---------- staging: Stripe test mode, its own Printful store, never the real customers ----------
+[env.staging]
+name = "shopa-staging"
+
+[env.staging.vars]
+SHOP_NAME = "Unprompted (staging)"
+CURRENCY = "AUD"
+POD_AUTO_CONFIRM = "false"
+
+[[env.staging.d1_databases]]
+binding = "DB"
+database_name = "shopa-staging"
+database_id = "00000000-0000-0000-0000-000000000000"   # `shopa setup --env staging` fills this in
+migrations_dir = "migrations"
+
+[[env.staging.r2_buckets]]
+binding = "MEDIA"
+bucket_name = "shopa-media-staging"
+
+[env.staging.triggers]
+crons = ["*/30 * * * *"]

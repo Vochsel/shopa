@@ -187,6 +187,12 @@ export async function handleStripeWebhook(env: Env, req: Request): Promise<Respo
   } catch (e: any) {
     return new Response(`bad signature: ${e.message}`, { status: 400 });
   }
+  // A test-mode event on a live store (or the reverse) means a webhook is pointed at the wrong environment.
+  const liveKey = /^(sk|rk)_live_/.test(env.STRIPE_SECRET_KEY ?? "");
+  if (typeof event.livemode === "boolean" && env.STRIPE_SECRET_KEY && event.livemode !== liveKey) {
+    await logEvent(env.DB, "webhook.mode_mismatch", `Ignored a ${event.livemode ? "live" : "test"}-mode Stripe event on a ${liveKey ? "live" : "test"}-mode store`, { event: event.id }, "webhook");
+    return Response.json({ received: true, ignored: "mode mismatch" });
+  }
   if (event.id && !(await claimWebhook(env.DB, "stripe", event.id))) return Response.json({ received: true, duplicate: true });
   const obj = event.data?.object ?? {};
   try {
@@ -241,9 +247,10 @@ async function markPaid(env: Env, session: any) {
     discount_total: td.amount_discount ?? 0,
     stripe_payment_intent: session.payment_intent ?? null,
     shipping_rate: session.shipping_cost?.shipping_rate ?? null,
+    livemode: session.livemode === false ? 0 : 1,
   });
   if (!won) return;
-  if (email) {
+  if (email && session.livemode !== false) {
     const optIn = session.consent?.promotions === "opt_in" ? 1 : 0;
     await run(
       env.DB,
