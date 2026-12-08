@@ -51,8 +51,8 @@ export class Stripe {
   getCheckoutSession(id: string) {
     return this.request("GET", `/checkout/sessions/${id}`, { expand: ["total_details.breakdown"] });
   }
-  refund(paymentIntent: string, amount?: number, reason?: string) {
-    return this.request("POST", "/refunds", { payment_intent: paymentIntent, amount, reason });
+  refund(paymentIntent: string, amount?: number, reason?: string, idempotencyKey?: string) {
+    return this.request("POST", "/refunds", { payment_intent: paymentIntent, amount, reason }, idempotencyKey);
   }
   balance() {
     return this.request("GET", "/balance");

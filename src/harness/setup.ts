@@ -89,6 +89,7 @@ export async function setup(loaded: Loaded, args: string[]) {
       "order_failed",
       "order_canceled",
       "order_put_hold",
+      "order_remove_hold",
       "order_updated",
     ]);
     console.log("ok");

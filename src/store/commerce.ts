@@ -1,12 +1,15 @@
 // Money path: cart -> Stripe Checkout -> paid order -> print-on-demand -> shipped.
 // Deterministic code, no AI in the loop, so a sale never waits on a model.
 import { Stripe, timingSafeEqual as timingSafe, verifyStripeWebhook } from "../lib/stripe.ts";
-import { Printful, type PodItem } from "../lib/printful.ts";
+import { Printful, PrintfulError, type PodItem } from "../lib/printful.ts";
 import { sendEmail } from "../lib/email.ts";
 import { esc, formatMoney, fromMinor, id, parseJson } from "../lib/util.ts";
 import { all, first, logEvent, ratesForCountry, run, shopSettings, type ShopSettings } from "./db.ts";
 import type { Env } from "./env.ts";
+import { claimWebhook, forgetWebhook, FULFILLABLE, transition } from "./orders.ts";
 import { mediaUrl } from "./render.ts";
+
+const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 
 export interface CartLine {
   variant_id: string;
@@ -163,13 +166,17 @@ export async function createCheckout(env: Env, req: Request, body: any): Promise
     await run(env.DB, "UPDATE orders SET stripe_session_id = ? WHERE id = ?", session.id, orderId);
     return { url: session.url, order_id: orderId };
   } catch (e: any) {
-    await run(env.DB, "UPDATE orders SET status = 'failed', last_error = ? WHERE id = ?", String(e.message), orderId);
+    await run(env.DB, "UPDATE orders SET status = 'checkout_failed', last_error = ? WHERE id = ?", String(e.message), orderId);
     await logEvent(env.DB, "checkout.error", `Stripe checkout failed: ${e.message}`, { orderId });
     return { error: "Checkout is unavailable right now. Please try again shortly." };
   }
 }
 
-/** Stripe webhook. Idempotent: replays never double-charge or double-fulfil. */
+/**
+ * Stripe webhook. Each event id is processed once (webhook_events), and every status
+ * change is a compare-and-set (orders.ts), so concurrent or replayed deliveries never
+ * double-email, double-count or double-fulfil.
+ */
 export async function handleStripeWebhook(env: Env, req: Request): Promise<Response> {
   if (!env.STRIPE_WEBHOOK_SECRET) return new Response("not configured", { status: 503 });
   const payload = await req.text();
@@ -179,34 +186,33 @@ export async function handleStripeWebhook(env: Env, req: Request): Promise<Respo
   } catch (e: any) {
     return new Response(`bad signature: ${e.message}`, { status: 400 });
   }
+  if (event.id && !(await claimWebhook(env.DB, "stripe", event.id))) return Response.json({ received: true, duplicate: true });
   const obj = event.data?.object ?? {};
-  switch (event.type) {
-    case "checkout.session.completed":
-    case "checkout.session.async_payment_succeeded":
-      if (obj.payment_status === "paid" || obj.payment_status === "no_payment_required") await markPaid(env, obj);
-      break;
-    case "checkout.session.expired":
-      await run(env.DB, "UPDATE orders SET status = 'cancelled', updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE stripe_session_id = ? AND status = 'pending'", obj.id);
-      break;
-    case "checkout.session.async_payment_failed":
-      await run(env.DB, "UPDATE orders SET status = 'failed', last_error = 'payment failed' WHERE stripe_session_id = ? AND status = 'pending'", obj.id);
-      break;
-    case "charge.refunded": {
-      const full = obj.amount_refunded >= obj.amount;
-      await run(
-        env.DB,
-        `UPDATE orders SET status = CASE WHEN ? THEN 'refunded' ELSE status END, notes = COALESCE(notes,'') || ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE stripe_payment_intent = ?`,
-        full ? 1 : 0,
-        `\nRefunded ${obj.amount_refunded} (${obj.currency})`,
-        obj.payment_intent,
-      );
-      await logEvent(env.DB, "order.refunded", `Refund of ${fromMinor(obj.amount_refunded, obj.currency)} ${String(obj.currency).toUpperCase()}`, { payment_intent: obj.payment_intent }, "webhook");
-      break;
+  try {
+    switch (event.type) {
+      case "checkout.session.completed":
+      case "checkout.session.async_payment_succeeded":
+        if (obj.payment_status === "paid" || obj.payment_status === "no_payment_required") await markPaid(env, obj);
+        break;
+      case "checkout.session.expired":
+        await run(env.DB, `UPDATE orders SET status = 'cancelled', updated_at = ${NOW} WHERE stripe_session_id = ? AND status = 'pending'`, obj.id);
+        break;
+      case "checkout.session.async_payment_failed":
+        await run(env.DB, `UPDATE orders SET status = 'payment_failed', last_error = 'payment failed', updated_at = ${NOW} WHERE stripe_session_id = ? AND status = 'pending'`, obj.id);
+        break;
+      case "charge.refunded":
+        await onRefund(env, obj);
+        break;
+      case "charge.dispute.created":
+        await onDispute(env, obj);
+        break;
     }
-    case "charge.dispute.created":
-      await logEvent(env.DB, "order.dispute", `Chargeback opened: ${obj.reason}`, { charge: obj.charge, amount: obj.amount }, "webhook");
-      await alertOwner(env, "Chargeback opened", `<p>A customer opened a dispute (${esc(obj.reason)}). Respond in the Stripe dashboard.</p>`);
-      break;
+  } catch (e: any) {
+    // Let Stripe retry: forget the event so the retry isn't treated as a duplicate.
+    if (event.id) await forgetWebhook(env.DB, "stripe", event.id);
+    console.error("stripe webhook", event.type, e);
+    await logEvent(env.DB, "webhook.error", `Stripe ${event.type} failed: ${e.message}`, { event: event.id }, "webhook").catch(() => {});
+    return new Response("error", { status: 500 });
   }
   return Response.json({ received: true });
 }
@@ -218,27 +224,24 @@ async function markPaid(env: Env, session: any) {
     await logEvent(env.DB, "order.unknown_session", `Paid session ${session.id} has no matching order`, { session: session.id }, "webhook");
     return;
   }
-  if (order.status !== "pending" && order.status !== "failed" && order.status !== "cancelled") return; // already handled
   const shipping = session.collected_information?.shipping_details ?? session.shipping_details ?? null;
   const details = session.customer_details ?? {};
   const td = session.total_details ?? {};
   const shippingAddress = shipping ? { name: shipping.name, phone: details.phone ?? null, ...shipping.address } : null;
   const email = details.email ?? null;
-  await run(
-    env.DB,
-    `UPDATE orders SET status = 'paid', email = ?, name = ?, shipping_address = ?, total = ?, shipping_total = ?, tax_total = ?, discount_total = ?,
-       stripe_payment_intent = ?, shipping_rate = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`,
+  // Only the delivery that wins this transition carries on; replays and races stop here.
+  const won = await transition(env.DB, order.id, ["pending", "cancelled"], "paid", {
     email,
-    shipping?.name ?? details.name ?? null,
-    shippingAddress ? JSON.stringify(shippingAddress) : null,
-    session.amount_total ?? order.total,
-    td.amount_shipping ?? session.shipping_cost?.amount_total ?? 0,
-    td.amount_tax ?? 0,
-    td.amount_discount ?? 0,
-    session.payment_intent ?? null,
-    session.shipping_cost?.shipping_rate ?? null,
-    order.id,
-  );
+    name: shipping?.name ?? details.name ?? null,
+    shipping_address: shippingAddress ? JSON.stringify(shippingAddress) : null,
+    total: session.amount_total ?? order.total,
+    shipping_total: td.amount_shipping ?? session.shipping_cost?.amount_total ?? 0,
+    tax_total: td.amount_tax ?? 0,
+    discount_total: td.amount_discount ?? 0,
+    stripe_payment_intent: session.payment_intent ?? null,
+    shipping_rate: session.shipping_cost?.shipping_rate ?? null,
+  });
+  if (!won) return;
   if (email) {
     const optIn = session.consent?.promotions === "opt_in" ? 1 : 0;
     await run(
@@ -262,6 +265,53 @@ async function markPaid(env: Env, session: any) {
   await fulfilOrder(env, order.id);
 }
 
+/** Printful order statuses that can still be cancelled without being charged for production. */
+const POD_CANCELLABLE = ["draft", "pending", "failed", "onhold", "inreview"];
+
+async function onRefund(env: Env, charge: any) {
+  const order = charge.payment_intent ? await first(env.DB, "SELECT * FROM orders WHERE stripe_payment_intent = ?", charge.payment_intent) : null;
+  const amountText = `${fromMinor(charge.amount_refunded, charge.currency)} ${String(charge.currency).toUpperCase()}`;
+  if (!order) {
+    await logEvent(env.DB, "order.refunded", `Refund of ${amountText} for an unknown payment`, { payment_intent: charge.payment_intent }, "webhook");
+    return;
+  }
+  // amount_refunded is cumulative, so this is idempotent.
+  await run(env.DB, `UPDATE orders SET refunded_total = MAX(refunded_total, ?), updated_at = ${NOW} WHERE id = ?`, Number(charge.amount_refunded ?? 0), order.id);
+  await logEvent(env.DB, "order.refunded", `Order #${order.number}: ${amountText} refunded in total`, { orderId: order.id, payment_intent: charge.payment_intent }, "webhook");
+  if (Number(charge.amount_refunded) < Number(charge.amount)) return; // partial: keep fulfilling
+  // Full refund. Already shipped: keep the shipping state; refunded_total nets it out of revenue.
+  const won = await transition(env.DB, order.id, ["pending", "cancelled", "paid", "submitting", "failed", "on_hold", "fulfilling", "pod_cancelled"], "refunded");
+  if (!won || !order.pod_order_id || order.status === "pod_cancelled") return;
+  await cancelPodOrder(env, order, "the order was refunded in full");
+}
+
+/** Stop a Printful order if it hasn't gone into production; otherwise tell the owner. */
+async function cancelPodOrder(env: Env, order: any, why: string) {
+  const podId = order.pod_order_id;
+  if (env.PRINTFUL_TOKEN && POD_CANCELLABLE.includes(order.pod_status ?? "")) {
+    try {
+      await new Printful(env.PRINTFUL_TOKEN, env.PRINTFUL_STORE_ID).cancelOrder(podId);
+      await run(env.DB, "UPDATE orders SET pod_status = 'canceled' WHERE id = ?", order.id);
+      await logEvent(env.DB, "order.pod_cancelled", `Printful order ${podId} for #${order.number} cancelled: ${why}`, { orderId: order.id });
+      return;
+    } catch (e: any) {
+      await logEvent(env.DB, "order.pod_cancel_error", `Couldn't cancel Printful order ${podId}: ${e.message}`, { orderId: order.id });
+    }
+  }
+  await alertOwner(env, `Order #${order.number}: check Printful order ${podId}`, `<p>${esc(why)}, but the Printful order (status ${esc(order.pod_status ?? "unknown")}) couldn't be cancelled automatically. Cancel it in Printful if it hasn't been made yet.</p>`);
+}
+
+async function onDispute(env: Env, dispute: any) {
+  const order = dispute.payment_intent ? await first(env.DB, "SELECT * FROM orders WHERE stripe_payment_intent = ?", dispute.payment_intent) : null;
+  const what = order ? `order #${order.number} (${order.status}${order.pod_status ? `, Printful ${order.pod_status}` : ""})` : `charge ${dispute.charge}`;
+  await logEvent(env.DB, "order.dispute", `Chargeback opened on ${what}: ${dispute.reason}`, { orderId: order?.id, charge: dispute.charge, amount: dispute.amount }, "webhook");
+  await alertOwner(
+    env,
+    `Chargeback opened${order ? ` on #${order.number}` : ""}`,
+    `<p>A customer opened a dispute (${esc(dispute.reason)}) on ${esc(what)}. Respond in the Stripe dashboard.${order && !["shipped", "delivered"].includes(order.status) ? " It hasn't shipped: consider holding or cancelling the Printful order." : ""}</p>`,
+  );
+}
+
 function recipientFor(order: any) {
   const a = parseJson<any>(order.shipping_address, {});
   return {
@@ -277,28 +327,53 @@ function recipientFor(order: any) {
   };
 }
 
-/** Send a paid order to print-on-demand. Safe to call repeatedly. */
+const isMapped = (i: CartLine) => i.pod_provider === "printful" && !!i.pod_variant_id;
+
+/** Lines snapshot their POD mapping at checkout; fill in any that were mapped since. */
+async function refreshMappings(env: Env, order: any, items: CartLine[]): Promise<CartLine[]> {
+  const missing = items.filter((i) => !isMapped(i));
+  if (!missing.length) return items;
+  const rows = await all(env.DB, `SELECT id, pod_provider, pod_variant_id, pod_files, pod_options FROM variants WHERE id IN (${missing.map(() => "?").join(",")})`, ...missing.map((i) => i.variant_id));
+  let changed = false;
+  const next = items.map((i) => {
+    const v = !isMapped(i) && rows.find((r) => r.id === i.variant_id);
+    if (!v || v.pod_provider !== "printful" || !v.pod_variant_id) return i;
+    changed = true;
+    return { ...i, pod_provider: v.pod_provider, pod_variant_id: v.pod_variant_id, pod_files: parseJson(v.pod_files, []), pod_options: parseJson(v.pod_options, []) };
+  });
+  if (changed) await run(env.DB, "UPDATE orders SET items = ? WHERE id = ?", JSON.stringify(next), order.id);
+  return next;
+}
+
+/** Send a paid order to print-on-demand. Safe to call repeatedly and concurrently. */
 export async function fulfilOrder(env: Env, orderId: string): Promise<{ ok: boolean; message: string }> {
   const order = await first(env.DB, "SELECT * FROM orders WHERE id = ?", orderId);
   if (!order) return { ok: false, message: "no such order" };
   if (order.pod_order_id) return { ok: true, message: `already sent (${order.pod_order_id})` };
-  if (order.status !== "paid" && order.status !== "failed") return { ok: false, message: `order is ${order.status}` };
-  const items: CartLine[] = parseJson(order.items, []);
-  const podItems = items.filter((i) => i.pod_provider === "printful" && i.pod_variant_id);
+  if (!FULFILLABLE.includes(order.status)) return { ok: false, message: `order is ${order.status}` };
+  const items = await refreshMappings(env, order, parseJson(order.items, []));
+  const podItems = items.filter(isMapped);
   if (podItems.length !== items.length) {
-    await run(env.DB, "UPDATE orders SET status = 'on_hold', last_error = ? WHERE id = ?", "Some items have no print-on-demand mapping; fulfil manually.", orderId);
-    await logEvent(env.DB, "order.on_hold", `Order #${order.number} needs manual fulfilment`, { orderId });
-    await alertOwner(env, `Order #${order.number} needs manual fulfilment`, `<p>Some items aren't mapped to a print-on-demand product.</p>`);
+    await transition(env.DB, orderId, FULFILLABLE, "on_hold", { last_error: "Some items have no print-on-demand mapping; map them and retry, or fulfil manually." });
+    if (order.status !== "on_hold") {
+      await logEvent(env.DB, "order.on_hold", `Order #${order.number} needs manual fulfilment`, { orderId });
+      await alertOwner(env, `Order #${order.number} needs manual fulfilment`, `<p>Some items aren't mapped to a print-on-demand product.</p>`);
+    }
     return { ok: false, message: "manual fulfilment needed" };
   }
   if (!env.PRINTFUL_TOKEN) return { ok: false, message: "PRINTFUL_TOKEN not set" };
+  // Claim the order. Anyone else (webhook replay, cron, agent) now sees 'submitting' and backs off.
+  if (!(await transition(env.DB, orderId, FULFILLABLE, "submitting"))) return { ok: false, message: "already being sent to print-on-demand" };
   const pf = new Printful(env.PRINTFUL_TOKEN, env.PRINTFUL_STORE_ID);
   const confirm = env.POD_AUTO_CONFIRM === "true";
   try {
     let pod: any = null;
     try {
-      pod = await pf.getOrder(`@${order.id}`); // created on an earlier attempt?
-    } catch {}
+      pod = await pf.getOrder(`@${order.id}`); // created on an earlier attempt that didn't record it?
+    } catch (e) {
+      if (!(e instanceof PrintfulError && e.status === 404)) throw e; // unknown: don't risk a duplicate
+    }
+    if (pod?.status === "canceled") throw new Error(`Printful order ${pod.id} for this order was cancelled; recreate it in Printful or contact the customer`);
     if (!pod) {
       const podLines: PodItem[] = podItems.map((i) => ({
         variant_id: Number(i.pod_variant_id),
@@ -321,15 +396,22 @@ export async function fulfilOrder(env: Env, orderId: string): Promise<{ ok: bool
       );
     }
     const cost = pod?.costs?.total != null ? Math.round(Number(pod.costs.total) * 100) : null;
+    const podStatus = pod.status ?? (confirm ? "pending" : "draft");
+    // Always record the POD order, even if the order was refunded/cancelled while we were submitting.
     await run(
       env.DB,
-      `UPDATE orders SET status = 'fulfilling', pod_provider = 'printful', pod_order_id = ?, pod_status = ?, pod_cost = ?, last_error = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`,
+      `UPDATE orders SET status = CASE WHEN status = 'submitting' THEN 'fulfilling' ELSE status END, pod_provider = 'printful', pod_order_id = ?, pod_status = ?, pod_cost = ?, last_error = NULL, updated_at = ${NOW} WHERE id = ?`,
       String(pod.id),
-      pod.status ?? (confirm ? "pending" : "draft"),
+      podStatus,
       cost,
       orderId,
     );
-    await logEvent(env.DB, "order.sent_to_pod", `Order #${order.number} sent to Printful (${pod.status ?? (confirm ? "pending" : "draft")})`, { orderId, podOrderId: pod.id, cost });
+    await logEvent(env.DB, "order.sent_to_pod", `Order #${order.number} sent to Printful (${podStatus})`, { orderId, podOrderId: pod.id, cost });
+    const now = await first(env.DB, "SELECT * FROM orders WHERE id = ?", orderId);
+    if (now.status !== "fulfilling") {
+      await cancelPodOrder(env, now, `the order became ${now.status} while it was being sent to Printful`);
+      return { ok: false, message: `order became ${now.status} during submission` };
+    }
     if (!confirm) {
       await alertOwner(env, `Order #${order.number} is waiting as a Printful draft`, `<p>Auto-confirm is off, so Printful won't print it until you (or the agent, with approval) confirm draft ${esc(pod.id)}.</p>`);
     }
@@ -337,10 +419,24 @@ export async function fulfilOrder(env: Env, orderId: string): Promise<{ ok: bool
   } catch (e: any) {
     const attempts = (order.fulfil_attempts ?? 0) + 1;
     const giveUp = attempts >= 5;
-    await run(env.DB, "UPDATE orders SET fulfil_attempts = ?, last_error = ?, status = ? WHERE id = ?", attempts, String(e.message), giveUp ? "failed" : "paid", orderId);
+    await run(env.DB, `UPDATE orders SET fulfil_attempts = ?, last_error = ?, status = ?, updated_at = ${NOW} WHERE id = ? AND status = 'submitting'`, attempts, String(e.message), giveUp ? "failed" : "paid", orderId);
     await logEvent(env.DB, "order.pod_error", `Printful rejected order #${order.number}: ${e.message}`, { orderId, attempts });
     if (giveUp) await alertOwner(env, `Order #${order.number} could not be fulfilled`, `<p>${esc(e.message)}</p>`);
     return { ok: false, message: e.message };
+  }
+}
+
+/** Record shipments; move to shipped once; email the customer about each new tracking number. */
+async function markShipped(env: Env, order: any, shipments: any[], podStatus: string | null) {
+  const tracking = parseJson<any[]>(order.tracking, []);
+  const fresh = shipments.filter((s) => s.tracking_number && !tracking.some((t) => t.number === s.tracking_number));
+  for (const s of fresh) tracking.push({ carrier: s.carrier, service: s.service, number: s.tracking_number, url: s.tracking_url });
+  await run(env.DB, "UPDATE orders SET pod_status = COALESCE(?, pod_status), tracking = ? WHERE id = ?", podStatus, JSON.stringify(tracking), order.id);
+  const won = await transition(env.DB, order.id, ["fulfilling", "submitting", "on_hold", "failed", "paid"], "shipped");
+  if (won) await logEvent(env.DB, "order.shipped", `Order #${order.number} shipped via ${fresh[0]?.carrier ?? "carrier"}`, { orderId: order.id, tracking: fresh.map((s) => s.tracking_number) }, "webhook");
+  if (fresh.length) {
+    const shop = await shopSettings(env);
+    await sendOrderEmail(env, shop, { ...order, tracking: JSON.stringify(tracking) }, "shipped").catch((e) => logEvent(env.DB, "email.error", String(e.message), { orderId: order.id }));
   }
 }
 
@@ -352,58 +448,80 @@ export async function handlePrintfulWebhook(env: Env, req: Request, secret: stri
   if (!ext) return Response.json({ ignored: true });
   const order = await first(env.DB, "SELECT * FROM orders WHERE id = ?", ext);
   if (!order) return Response.json({ ignored: true });
+  // v1 events have no id; type + order + timestamp (+ shipment) identifies a delivery.
+  const eventId = ev.created ? `${ev.type}:${ext}:${ev.created}:${ev.data?.shipment?.id ?? ""}` : null;
+  if (eventId && !(await claimWebhook(env.DB, "printful", eventId))) return Response.json({ ok: true, duplicate: true });
   const podStatus = ev.data.order.status ?? null;
-  switch (ev.type) {
-    case "package_shipped": {
-      const s = ev.data.shipment ?? {};
-      const tracking = parseJson<any[]>(order.tracking, []);
-      if (!tracking.some((t) => t.number === s.tracking_number)) tracking.push({ carrier: s.carrier, service: s.service, number: s.tracking_number, url: s.tracking_url });
-      await run(env.DB, "UPDATE orders SET status = 'shipped', pod_status = ?, tracking = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?", podStatus, JSON.stringify(tracking), order.id);
-      await logEvent(env.DB, "order.shipped", `Order #${order.number} shipped via ${s.carrier ?? "carrier"}`, { orderId: order.id, tracking: s.tracking_number }, "webhook");
-      const shop = await shopSettings(env);
-      await sendOrderEmail(env, shop, { ...order, tracking: JSON.stringify(tracking) }, "shipped").catch(() => {});
-      break;
+  const reason = ev.data.reason ?? ev.type;
+  try {
+    switch (ev.type) {
+      case "package_shipped":
+        await markShipped(env, order, [ev.data.shipment ?? {}], podStatus);
+        break;
+      case "order_failed":
+        if (await transition(env.DB, order.id, ["fulfilling", "submitting", "on_hold"], "failed", { pod_status: podStatus, last_error: reason })) {
+          await logEvent(env.DB, "order.failed", `Printful: order #${order.number} failed: ${reason}`, { orderId: order.id }, "webhook");
+          await alertOwner(env, `Order #${order.number}: Printful order failed`, `<p>${esc(reason)}</p><p>Fix it in Printful (order ${esc(order.pod_order_id)}) and resubmit there.</p>`);
+        }
+        break;
+      case "order_canceled":
+        if (await transition(env.DB, order.id, ["fulfilling", "submitting", "on_hold", "failed"], "pod_cancelled", { pod_status: podStatus, last_error: reason })) {
+          await logEvent(env.DB, "order.pod_cancelled", `Printful: order #${order.number} cancelled: ${reason}`, { orderId: order.id }, "webhook");
+          await alertOwner(env, `Order #${order.number}: Printful order cancelled`, `<p>${esc(reason)}</p><p>The customer has paid. Refund them or recreate the order.</p>`);
+        } else await run(env.DB, "UPDATE orders SET pod_status = ? WHERE id = ?", podStatus, order.id);
+        break;
+      case "order_put_hold":
+        if (await transition(env.DB, order.id, ["fulfilling"], "on_hold", { pod_status: podStatus, last_error: reason })) {
+          await logEvent(env.DB, "order.on_hold", `Printful: order #${order.number} on hold: ${reason}`, { orderId: order.id }, "webhook");
+          await alertOwner(env, `Order #${order.number}: Printful put it on hold`, `<p>${esc(reason)}</p>`);
+        }
+        break;
+      case "order_remove_hold":
+        await transition(env.DB, order.id, ["on_hold"], "fulfilling", { pod_status: podStatus, last_error: null });
+        break;
+      default:
+        if (podStatus) await run(env.DB, "UPDATE orders SET pod_status = ? WHERE id = ?", podStatus, order.id);
     }
-    case "order_failed":
-    case "order_canceled":
-    case "order_put_hold": {
-      const status = ev.type === "order_put_hold" ? "on_hold" : "failed";
-      const reason = ev.data.reason ?? ev.type;
-      await run(env.DB, "UPDATE orders SET status = ?, pod_status = ?, last_error = ? WHERE id = ?", status, podStatus, reason, order.id);
-      await logEvent(env.DB, `order.${status}`, `Printful: order #${order.number} ${ev.type.replace("order_", "")}: ${reason}`, { orderId: order.id }, "webhook");
-      await alertOwner(env, `Order #${order.number}: ${ev.type}`, `<p>${esc(reason)}</p>`);
-      break;
-    }
-    default:
-      if (podStatus) await run(env.DB, "UPDATE orders SET pod_status = ? WHERE id = ?", podStatus, order.id);
+  } catch (e: any) {
+    if (eventId) await forgetWebhook(env.DB, "printful", eventId);
+    console.error("printful webhook", ev.type, e);
+    return new Response("error", { status: 500 });
   }
   return Response.json({ ok: true });
 }
 
-/** Hourly safety net: retry fulfilment, expire abandoned checkouts, catch missed webhooks. */
+/** Safety net (every 30 min): retry fulfilment, expire abandoned checkouts, catch missed webhooks. */
 export async function cron(env: Env) {
+  // A worker that died mid-submission leaves 'submitting' behind; fulfilOrder checks Printful
+  // for an existing order by external id before creating one, so handing it back is safe.
+  await run(env.DB, `UPDATE orders SET status = 'paid', updated_at = ${NOW} WHERE status = 'submitting' AND updated_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-10 minutes')`);
   const retry = await all(env.DB, "SELECT id FROM orders WHERE status = 'paid' AND pod_order_id IS NULL AND fulfil_attempts < 5 AND updated_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-2 minutes') LIMIT 20");
   for (const o of retry) await fulfilOrder(env, o.id);
-  await run(env.DB, "UPDATE orders SET status = 'cancelled' WHERE status = 'pending' AND created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-2 days')");
+  await run(env.DB, `UPDATE orders SET status = 'cancelled', updated_at = ${NOW} WHERE status = 'pending' AND created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-2 days')`);
   if (env.PRINTFUL_TOKEN) {
     const pf = new Printful(env.PRINTFUL_TOKEN, env.PRINTFUL_STORE_ID);
-    const open = await all(env.DB, "SELECT id, pod_order_id, pod_status FROM orders WHERE status = 'fulfilling' AND pod_order_id IS NOT NULL LIMIT 50");
+    const open = await all(env.DB, "SELECT * FROM orders WHERE status = 'fulfilling' AND pod_order_id IS NOT NULL ORDER BY updated_at LIMIT 50");
     for (const o of open) {
       try {
         const pod = await pf.getOrder(o.pod_order_id);
         if (pod.status !== o.pod_status) await run(env.DB, "UPDATE orders SET pod_status = ? WHERE id = ?", pod.status, o.id);
-        if (pod.status === "fulfilled" && pod.shipments?.length) {
-          const tracking = pod.shipments.map((s: any) => ({ carrier: s.carrier, service: s.service, number: s.tracking_number, url: s.tracking_url }));
-          await run(env.DB, "UPDATE orders SET status = 'shipped', tracking = ? WHERE id = ? AND status = 'fulfilling'", JSON.stringify(tracking), o.id);
+        if (pod.shipments?.length && (pod.status === "fulfilled" || pod.status === "partial")) await markShipped(env, o, pod.shipments, pod.status);
+        else if (pod.status === "canceled" && (await transition(env.DB, o.id, ["fulfilling"], "pod_cancelled", { pod_status: "canceled" }))) {
+          await alertOwner(env, `Order #${o.number}: Printful order cancelled`, `<p>The customer has paid. Refund them or recreate the order.</p>`);
         }
-      } catch {}
+      } catch (e: any) {
+        console.error("printful sync", o.id, e?.message);
+      }
     }
   }
 }
 
 export async function alertOwner(env: Env, subject: string, html: string) {
-  if (!env.RESEND_API_KEY || !env.OWNER_EMAIL || !env.EMAIL_FROM) return;
-  await sendEmail(env.RESEND_API_KEY, env.EMAIL_FROM, { to: env.OWNER_EMAIL, subject: `[${env.SHOP_NAME ?? "Shopa"}] ${subject}`, html }).catch(() => {});
+  if (!env.RESEND_API_KEY || !env.OWNER_EMAIL || !env.EMAIL_FROM) {
+    console.warn("owner alert not sent (email not configured):", subject);
+    return;
+  }
+  await sendEmail(env.RESEND_API_KEY, env.EMAIL_FROM, { to: env.OWNER_EMAIL, subject: `[${env.SHOP_NAME ?? "Shopa"}] ${subject}`, html }).catch((e) => console.error("owner alert failed:", subject, e?.message));
 }
 
 export async function sendOrderEmail(env: Env, shop: ShopSettings, order: any, kind: "confirmation" | "shipped") {
