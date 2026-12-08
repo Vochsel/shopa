@@ -50,16 +50,14 @@ fbq('init',${js(pixel)});fbq('track','PageView');${p ? `fbq('track','Purchase',{
 }
 
 const CSS = `@font-face{font-family:"Geist";src:url(/fonts/geist.woff2) format("woff2");font-weight:100 900;font-display:swap}
-@font-face{font-family:"Instrument Serif";src:url(/fonts/serif.woff2) format("woff2");font-display:swap}
-@font-face{font-family:"Instrument Serif";src:url(/fonts/serif-italic.woff2) format("woff2");font-style:italic;font-display:swap}
 *,*::before,*::after{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 var(--font);-webkit-font-smoothing:antialiased;min-height:100vh;display:flex;flex-direction:column}
 a{color:inherit;text-decoration:none}img{max-width:100%;display:block}
 ::selection{background:var(--fg);color:var(--bg)}
 :focus-visible{outline:1px solid var(--fg);outline-offset:3px}
-h1,h2,h3{font-family:var(--hfont);font-weight:400;line-height:1.08;letter-spacing:-.01em;margin:0 0 .5em}
-h1{font-size:clamp(34px,4.2vw,54px)}h2{font-size:clamp(26px,2.6vw,34px)}h3{font-size:20px}
+h1,h2,h3{font-family:var(--hfont);font-weight:500;line-height:1.1;letter-spacing:-.025em;margin:0 0 .5em}
+h1{font-size:clamp(26px,2.6vw,36px)}h2{font-size:22px}h3{font-size:16px}
 .muted{color:var(--muted)}
 .wrap{width:100%;max-width:1360px;margin:0 auto;padding:0 clamp(20px,4vw,48px)}
 main{flex:1}
@@ -86,16 +84,16 @@ header.site.scrolled{border-bottom-color:var(--line)}
 .nav{display:flex;gap:28px;font-size:13px}
 .nav a{padding:6px 0;border-bottom:1px solid transparent;transition:border-color .2s}
 .nav a:hover,.nav a[aria-current]{border-color:var(--fg)}
-.brand{font:400 28px/1 var(--hfont);letter-spacing:-.01em;justify-self:center}
+.brand{font:600 19px/1 var(--font);letter-spacing:-.04em;justify-self:center}
 .brand img{height:30px;width:auto}
 .hd-r{justify-self:end;display:flex;align-items:center;gap:22px;font-size:13px}
 .hd-r a:hover{opacity:.6}
 .menu{display:none;background:none;border:0;padding:8px 0;cursor:pointer;font:inherit;font-size:13px;color:inherit;justify-self:start}
 /* home */
-.intro{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(24px,5vw,80px);align-items:end;padding:clamp(48px,9vw,128px) 0 clamp(36px,5vw,64px)}
-.intro h1{font-size:clamp(42px,6vw,84px);line-height:1;margin:0;max-width:11em}
-.intro h1 em{font-style:italic}
-.intro p{margin:0 0 20px;max-width:30em;color:var(--muted);font-size:16px}
+.intro{display:flex;justify-content:space-between;align-items:baseline;gap:24px;flex-wrap:wrap;padding:clamp(28px,4vw,56px) 0 clamp(20px,2.5vw,32px)}
+.intro h1{margin:0}
+.intro h1 em{font-style:normal}
+.intro p{margin:0;color:var(--muted);font-size:14px}
 .feature{display:block;position:relative;aspect-ratio:16/9;overflow:hidden;background:var(--tile);margin:0 0 clamp(48px,7vw,96px)}
 .feature img{width:100%;height:100%;object-fit:cover;transition:transform 1.2s cubic-bezier(.2,.7,.2,1)}
 .feature:hover img{transform:scale(1.02)}
@@ -104,7 +102,7 @@ header.site.scrolled{border-bottom-color:var(--line)}
 .sec h2{margin:0}
 .sec a{font-size:13px}
 .notes{display:grid;grid-template-columns:repeat(3,1fr);gap:clamp(20px,3vw,48px);margin:clamp(64px,9vw,128px) 0 clamp(48px,6vw,96px);padding-top:28px;border-top:1px solid var(--line)}
-.notes h3{font-size:22px;margin:0 0 6px}.notes p{margin:0;color:var(--muted);font-size:14px;max-width:28em}
+.notes h3{font-size:16px;margin:0 0 6px}.notes p{margin:0;color:var(--muted);font-size:14px;max-width:28em}
 .chips{display:flex;flex-wrap:wrap;gap:24px;margin:0 0 32px;font-size:13px}
 .chips a{color:var(--muted);padding-bottom:4px;border-bottom:1px solid transparent}
 .chips a:hover{color:var(--fg)}.chips a[aria-current]{color:var(--fg);border-color:var(--fg)}
@@ -134,7 +132,7 @@ header.site.scrolled{border-bottom-color:var(--line)}
 .info{position:sticky;top:96px;max-width:460px}
 .crumbs{display:inline-block;font-size:12px;color:var(--muted);margin-bottom:18px}
 .crumbs:hover{color:var(--fg)}
-.info h1{font-size:clamp(32px,3.2vw,44px);margin-bottom:10px}
+.info h1{font-size:clamp(24px,2.2vw,30px);margin-bottom:8px}
 .price{display:flex;align-items:baseline;gap:10px;font-size:16px;margin:0 0 32px}
 .compare{text-decoration:line-through;color:var(--muted);font-size:14px}
 .opt{margin:0 0 26px;border:0;padding:0;min-width:0}
@@ -202,7 +200,7 @@ dialog.sg[data-unit=cm] [data-u=in],dialog.sg[data-unit=in] [data-u=cm]{display:
 .sum select,.sum input{margin-bottom:18px}
 .err{color:#b42318;font-size:13px;min-height:1.4em;margin:12px 0 0}
 .empty{padding:56px 0;font-size:15px}
-.empty p{font:400 28px/1.2 var(--hfont);margin:0 0 20px}
+.empty p{font:500 20px/1.2 var(--hfont);margin:0 0 20px}
 main>section.hero{max-width:560px;margin:clamp(64px,10vw,140px) auto;text-align:center}
 main>section.hero p{color:var(--muted)}
 .search{display:flex;gap:12px;margin:0 0 40px;max-width:560px}
@@ -227,9 +225,9 @@ footer.site{margin-top:auto;border-top:1px solid var(--line)}
 /* responsive */
 @media(max-width:1000px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.intro{grid-template-columns:1fr;align-items:start}.pdp,.cartpage{grid-template-columns:1fr}.info,.sum{position:static;max-width:none}.ft{grid-template-columns:1fr 1fr}.ft>div:first-child{grid-column:1/-1}}
 @media(max-width:720px){
-.hd{height:58px}.brand{font-size:24px}
+.hd{height:58px}
 .menu{display:block}
-.nav{position:fixed;inset:58px 0 auto 0;flex-direction:column;gap:0;background:var(--bg);padding:8px clamp(20px,4vw,48px) 24px;border-bottom:1px solid var(--line);opacity:0;visibility:hidden;transform:translateY(-6px);transition:.2s;font-size:20px;font-family:var(--hfont)}
+.nav{position:fixed;inset:58px 0 auto 0;flex-direction:column;gap:0;background:var(--bg);padding:8px clamp(20px,4vw,48px) 24px;border-bottom:1px solid var(--line);opacity:0;visibility:hidden;transform:translateY(-6px);transition:.2s;font-size:18px;font-weight:500}
 .nav.open{opacity:1;visibility:visible;transform:none}
 .nav a{padding:12px 0;border:0}
 .hd-r .s{display:none}
@@ -268,7 +266,6 @@ ${meta.jsonLd ? `<script type="application/ld+json">${JSON.stringify(meta.jsonLd
 ${a.plausibleDomain ? `<script defer data-domain="${esc(a.plausibleDomain)}" src="https://plausible.io/js/script.js"></script>` : ""}
 ${trackingTags(a, meta)}
 <link rel="preload" href="/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="/fonts/serif.woff2" as="font" type="font/woff2" crossorigin>
 <style>
 :root{--bg:${css(t.bg)};--fg:${css(t.fg)};--muted:${css(t.muted)};--line:${css(t.line)};--tile:${css(t.tile)};--font:${css(t.font)};--hfont:${css(t.headingFont)}}
 ${CSS}
@@ -372,10 +369,9 @@ export function homePage(shop: ShopSettings, products: Product[], collections: C
   const title = esc(h.heroTitle).replace(/\*([^*]+)\*/g, "<em>$1</em>");
   return `<section class="intro">
   <h1>${title}</h1>
-  <div>${h.heroText ? `<p>${esc(h.heroText)}</p>` : ""}<a class="link" href="/collections/all">${esc(h.ctaLabel || "Shop all")}</a></div>
+  ${h.heroText ? `<p>${esc(h.heroText)}</p>` : ""}
 </section>
 ${heroImg ? `<a class="feature" href="/collections/all"><img src="${esc(heroImg)}" alt="" fetchpriority="high"></a>` : ""}
-<div class="sec"><h2>${esc(h.gridTitle || "Shop")}</h2>${collections.length ? "" : `<a class="link" href="/collections/all">View all</a>`}</div>
 ${collectionChips(collections)}
 ${productGrid(products, shop)}
 ${notes.length ? `<section class="notes">${notes.map((f) => `<div class="rise"><h3>${esc(f?.title)}</h3><p>${esc(f?.text)}</p></div>`).join("")}</section>` : ""}`;
