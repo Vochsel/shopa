@@ -6,6 +6,9 @@ main = "src/store/index.ts"
 compatibility_date = "2025-11-01"
 compatibility_flags = ["nodejs_compat"]
 
+[assets]
+directory = "./public"   # storefront fonts (OFL licences in public/fonts/LICENSE.md)
+
 [vars]
 SHOP_NAME = "Unprompted"
 CURRENCY = "AUD"

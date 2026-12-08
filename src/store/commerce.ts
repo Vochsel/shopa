@@ -29,6 +29,7 @@ export interface CartLine {
   pod_files: { type?: string; url: string }[];
   pod_options: { id: string; value: unknown }[];
   sku: string | null;
+  ship_countries?: string[] | null;
 }
 
 export function baseUrl(env: Env, req?: Request): string {
@@ -71,6 +72,7 @@ export async function priceCart(env: Env, items: { variant_id: string; quantity:
         pod_files: parseJson(v.pod_files, []),
         pod_options: parseJson(v.pod_options, []),
         sku: v.sku,
+        ship_countries: v.ship_countries ? parseJson<string[] | null>(v.ship_countries, null) : null,
       },
     ];
   });
@@ -107,6 +109,9 @@ export async function createCheckout(env: Env, req: Request, body: any): Promise
   if (!isShippableCountry(country)) return { error: `Sorry, we can't ship to ${country}.` };
   const rates = ratesForCountry(shop.shipping, country);
   if (!rates.length) return { error: `Sorry, we don't ship to ${country} yet.` };
+  // Some blanks only print in one region (e.g. an AU-only classic tee).
+  const stuck = lines.find((l) => l.ship_countries && !l.ship_countries.includes(country));
+  if (stuck) return { error: `${stuck.title} (${stuck.variant_title}) only ships to ${stuck.ship_countries!.join(", ")}. Pick another option or remove it.` };
   const subtotal = lines.reduce((s, l) => s + l.price * l.quantity, 0);
   const base = baseUrl(env, req);
   const stripe = new Stripe(env.STRIPE_SECRET_KEY);
