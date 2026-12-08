@@ -4,7 +4,7 @@
 //   assist  : read + write freely; publish (emails, discounts, MCP) and spend need approval   [default]
 //   auto    : read + write + publish freely; spend allowed within budget caps, else approval
 import type { ShopaConfig } from "./config.ts";
-import type { StoreClient } from "./store-client.ts";
+import { withApproval, type StoreClient } from "./store-client.ts";
 import type { ShopTool } from "./tool.ts";
 
 export type Decision = { allow: true; cost?: number } | { allow: false; reason: string };
@@ -30,7 +30,8 @@ export async function gate(tool: ShopTool, args: any, config: ShopaConfig, store
   if (config.autonomy === "observe") {
     return { allow: false, reason: "Observe mode: you can't change anything. Describe what you would do in your report instead." };
   }
-  const forced = config.alwaysAsk.includes(tool.name);
+  // ownerApproval tools are checked by the store itself, so they always go through the queue.
+  const forced = config.alwaysAsk.includes(tool.name) || tool.ownerApproval === true;
   if (!forced && risk === "write") return { allow: true };
   if (!forced && risk === "publish" && config.autonomy === "auto") return { allow: true };
 
@@ -52,10 +53,19 @@ export async function gate(tool: ShopTool, args: any, config: ShopaConfig, store
   };
 }
 
-/** Run owner-approved actions exactly as the agent asked for them. */
+/**
+ * Run owner-approved actions exactly as the agent asked for them, each at most once: an
+ * approval is claimed (approved -> executing) on the store before it runs, so overlapping
+ * runners (autopilot, a CI tick, `shopa approvals`) can't both execute it.
+ */
 export async function runApproved(tools: ShopTool[], store: StoreClient, log: (s: string) => void = () => {}) {
   const approved: any[] = await store.get("/approvals?status=approved");
   for (const a of approved) {
+    const claimed = await store.post(`/approvals/${a.id}/claim`).then(
+      () => true,
+      () => false,
+    );
+    if (!claimed) continue; // someone else got it
     if (a.tool === "ask_owner") {
       await store.post(`/approvals/${a.id}`, { status: "executed", result: { answer: "yes" } });
       continue;
@@ -66,17 +76,15 @@ export async function runApproved(tools: ShopTool[], store: StoreClient, log: (s
       continue;
     }
     const args = JSON.parse(a.args || "{}");
-    // Mark first so a crash mid-way can't run a spend twice.
-    await store.post(`/approvals/${a.id}`, { status: "executed" });
     try {
-      const r = await t.execute(`approved-${a.id}`, args);
+      const r = await withApproval(a.id, () => t.execute(`approved-${a.id}`, args));
       const text = r?.content?.find((c: any) => c.type === "text")?.text ?? "";
       if (a.cost) await store.event("spend", `Approved spend: ${a.summary}`, { amount: a.cost, approval: a.id });
       await store.post(`/approvals/${a.id}`, { status: "executed", result: { ok: true, output: text.slice(0, 2000) } });
       await store.event("approval.executed", a.summary, { id: a.id });
       log(`✓ ran approved: ${a.summary}`);
     } catch (e: any) {
-      await store.post(`/approvals/${a.id}`, { status: "failed", result: { error: e.message } });
+      await store.post(`/approvals/${a.id}`, { status: "failed", result: { error: e.message } }).catch(() => {});
       await store.event("approval.failed", `${a.summary}: ${e.message}`, { id: a.id });
       log(`✗ approved action failed: ${a.summary}: ${e.message}`);
     }

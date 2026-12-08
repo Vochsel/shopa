@@ -1,6 +1,6 @@
 // Cloudflare Worker: storefront + checkout + webhooks + admin API.
 import { esc, sanitizeHtml, stripHtml } from "../lib/util.ts";
-import { adminApi, adminPage, collectionProducts, isAdmin } from "./admin.ts";
+import { adminApi, adminPage, authRole, collectionProducts } from "./admin.ts";
 import { baseUrl, cartQuote, createCheckout, cron, handlePrintfulWebhook, handleStripeWebhook } from "./commerce.ts";
 import { all, first, loadProduct, loadProducts, publicProduct, shopSettings, run } from "./db.ts";
 import { PRIVATE_PREFIX, servePodFile } from "./podfiles.ts";
@@ -22,8 +22,9 @@ export async function handle(req: Request, env: Env): Promise<Response> {
   if (path.startsWith("/pod-files/") && m === "GET") return servePodFile(env, path.slice("/pod-files/".length), url);
   if (path.startsWith(`/media/${PRIVATE_PREFIX}`)) return new Response("not found", { status: 404 });
   if (path.startsWith("/api/admin")) {
-    if (!isAdmin(env, req)) return Response.json({ error: "unauthorised" }, { status: 401 });
-    return adminApi(env, req, path.slice("/api/admin".length));
+    const role = authRole(env, req);
+    if (!role) return Response.json({ error: "unauthorised" }, { status: 401 });
+    return adminApi(env, req, path.slice("/api/admin".length), role);
   }
   if (path.startsWith("/admin")) return adminPage(env, req);
   if (path === "/api/cart" && m === "POST") return Response.json(await cartQuote(env, await req.json().catch(() => ({}))));

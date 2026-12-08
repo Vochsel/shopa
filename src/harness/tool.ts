@@ -6,6 +6,8 @@ export interface ShopTool<P = any> extends AgentTool<any> {
   risk: Risk;
   /** Estimated money out, in minor units, for spend-gated tools. */
   cost?: (args: P) => Promise<number | undefined> | number | undefined;
+  /** The store refuses this action from the agent without an owner approval, in every autonomy mode. */
+  ownerApproval?: boolean;
   /** One line shown to the owner when approval is needed. */
   summarize?: (args: P) => string;
   execute: (toolCallId: string, params: P, signal?: AbortSignal, onUpdate?: any) => Promise<any>;

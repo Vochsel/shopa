@@ -54,7 +54,7 @@ export function marketingTools(ctx: ToolContext) {
     }),
     tool({
       name: "meta_ads_create_campaign",
-      risk: "write",
+      risk: "publish", // builds paused, but fixes the budget that meta_ads_set_status later spends
       description:
         "Build a Meta (Facebook + Instagram) sales campaign: campaign, ad set, creative and ad, all PAUSED so nothing is spent. Use meta_ads_set_status to turn it on. image_url should be a strong product/lifestyle shot (store /media/ path).",
       parameters: obj({
@@ -97,10 +97,11 @@ export function marketingTools(ctx: ToolContext) {
       name: "meta_ads_set_status",
       risk: "spend",
       description: "Turn a Meta campaign/ad set/ad on (ACTIVE, starts spending) or off (PAUSED).",
-      parameters: obj({ object_id: str(), status: oneOf(["ACTIVE", "PAUSED"]), daily_budget: opt(int({ description: "cents/day, for the approval estimate" })), days: opt(int()) }),
-      // Pausing costs nothing; activating is estimated as budget x days (default 7).
-      cost: (p: any) => (p.status === "PAUSED" ? 0 : (p.daily_budget ?? 0) * (p.days ?? 7)),
-      summarize: (p) => `${p.status === "ACTIVE" ? "Start" : "Pause"} Meta ads ${p.object_id}${p.daily_budget ? ` at ${p.daily_budget} cents/day` : ""}`,
+      parameters: obj({ object_id: str(), status: oneOf(["ACTIVE", "PAUSED"]), days: opt(int({ description: "How many days it will run, for the estimate (default 7)" })) }),
+      // Pausing costs nothing. Activating is the budget Meta actually holds x days; if it can't be
+      // read, the cost is unknown and the action goes to the owner.
+      cost: async (p: any) => (p.status === "PAUSED" ? 0 : (await meta().dailyBudgetOf(p.object_id)) * Math.max(1, p.days ?? 7)),
+      summarize: (p) => `${p.status === "ACTIVE" ? "Start" : "Pause"} Meta ads ${p.object_id}${p.status === "ACTIVE" ? ` for ~${p.days ?? 7} days` : ""}`,
       execute: async (_id, p) => {
         const r = await meta().setStatus(p.object_id, p.status);
         await ctx.store.event("marketing.ads", `Meta ${p.object_id} set ${p.status}`, {});

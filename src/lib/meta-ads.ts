@@ -85,6 +85,22 @@ export class MetaAds {
     return { campaignId: campaign.id, adsetId: adset.id, creativeId: creative.id, adId: ad.id };
   }
 
+  /**
+   * What an object will really spend per day once active, in minor units: its own daily budget
+   * (campaign budget optimisation or ad set), else the sum of its ad sets', else its ad set's.
+   * Lifetime budgets count in full. Used for approval estimates, never the agent's own number.
+   */
+  async dailyBudgetOf(objectId: string): Promise<number> {
+    const own: any = await this.call("GET", objectId, { fields: "daily_budget,lifetime_budget" }).catch(() => null);
+    const n = (x: any) => Number(x ?? 0) || 0;
+    if (own && (n(own.daily_budget) || n(own.lifetime_budget))) return n(own.daily_budget) || n(own.lifetime_budget);
+    const sets: any = await this.call("GET", `${objectId}/adsets`, { fields: "daily_budget,lifetime_budget", limit: 100 }).catch(() => null);
+    if (sets?.data?.length) return sets.data.reduce((t: number, a: any) => t + (n(a.daily_budget) || n(a.lifetime_budget)), 0);
+    const ad: any = await this.call("GET", objectId, { fields: "adset_id" });
+    if (!ad?.adset_id) throw new Error(`can't find a budget for ${objectId}`);
+    return this.dailyBudgetOf(ad.adset_id);
+  }
+
   setStatus(objectId: string, status: "ACTIVE" | "PAUSED") {
     return this.call("POST", objectId, { status });
   }
