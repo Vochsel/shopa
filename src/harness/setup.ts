@@ -53,7 +53,8 @@ export async function setup(loaded: Loaded, args: string[]) {
   if (!env.SHOPA_ADMIN_TOKEN) setEnv(root, "SHOPA_ADMIN_TOKEN", random());
   if (!env.PRINTFUL_WEBHOOK_SECRET) setEnv(root, "PRINTFUL_WEBHOOK_SECRET", random());
   if (!env.MEDIA_SIGNING_KEY) setEnv(root, "MEDIA_SIGNING_KEY", random());
-  const secrets: Record<string, string> = { ADMIN_TOKEN: env.SHOPA_ADMIN_TOKEN!, PRINTFUL_WEBHOOK_SECRET: env.PRINTFUL_WEBHOOK_SECRET!, MEDIA_SIGNING_KEY: env.MEDIA_SIGNING_KEY! };
+  if (!env.SHOPA_AGENT_TOKEN) setEnv(root, "SHOPA_AGENT_TOKEN", random());
+  const secrets: Record<string, string> = { ADMIN_TOKEN: env.SHOPA_ADMIN_TOKEN!, AGENT_TOKEN: env.SHOPA_AGENT_TOKEN!, PRINTFUL_WEBHOOK_SECRET: env.PRINTFUL_WEBHOOK_SECRET!, MEDIA_SIGNING_KEY: env.MEDIA_SIGNING_KEY! };
   for (const k of ["STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "PRINTFUL_TOKEN", "PRINTFUL_STORE_ID", "RESEND_API_KEY"]) if (env[k]) secrets[k] = env[k]!;
 
   step("Deploy Worker");
@@ -97,6 +98,6 @@ export async function setup(loaded: Loaded, args: string[]) {
   }
 
   step("Done");
-  console.log(`Store:  ${publicUrl}\nAdmin:  ${publicUrl}/admin  (token is SHOPA_ADMIN_TOKEN in .env)\nNext:   shopa status`);
+  console.log(`Store:  ${publicUrl}\nAdmin:  ${publicUrl}/admin  (owner token is SHOPA_ADMIN_TOKEN in .env; the agent uses SHOPA_AGENT_TOKEN)\nNext:   shopa status`);
   appendFileSync(join(root, ".shopa-setup.log"), `${new Date().toISOString()} setup ok ${publicUrl}\n`);
 }

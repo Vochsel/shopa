@@ -14,7 +14,7 @@ import { StoreClient } from "../src/harness/store-client.ts";
 import { Printful } from "../src/lib/printful.ts";
 import type { Env } from "../src/store/env.ts";
 import { shopTools } from "../src/tools/index.ts";
-import { ADMIN, admin, fakeInternet, makeEnv, seedTee, STORE } from "./helpers.ts";
+import { ADMIN, AGENT, admin, fakeInternet, makeEnv, seedTee, STORE } from "./helpers.ts";
 
 let env: Env;
 let net: ReturnType<typeof fakeInternet>;
@@ -25,7 +25,7 @@ function options(config: Partial<ShopaConfig> = {}): RunOptions {
   const models = createModels();
   models.setProvider(faux.provider);
   const loaded = { root: mkdtempSync(join(tmpdir(), "shopa-")), config: { ...DEFAULT_CONFIG, shop: "Unprompted", storeUrl: STORE, ...config }, brief: "Brand: dry AI humour.", env: process.env };
-  const store = new StoreClient(STORE, ADMIN);
+  const store = new StoreClient(STORE, AGENT); // the harness runs as the agent, like in production
   const tenv = { ...process.env, RESEND_API_KEY: "re_test", EMAIL_FROM: "Shop <hi@shop.test>", PRINTFUL_TOKEN: "pf", STRIPE_SECRET_KEY: "sk_test" };
   return { loaded, models: models as any, store, tools: shopTools({ store, env: tenv, loaded, models: models as any, fetch }), model: `faux/${faux.getModel().id}` };
 }
@@ -101,20 +101,32 @@ test("agent acts on the store; publish actions wait for the owner, then run once
 });
 
 test("policy: observe blocks writes; auto allows spend within budget and asks above it", async () => {
-  const save = o.tools.find((t) => t.name === "save_product")!;
-  const refund = o.tools.find((t) => t.name === "refund_order")!;
-  const ads = o.tools.find((t) => t.name === "meta_ads_set_status")!;
+  // Meta holds the real budgets: 500/day on ad set 1, 1000/day on ad set 2; ad 3 belongs to ad set 2.
+  net.restore();
+  net = fakeInternet(env, (url) => {
+    if (url.host !== "graph.facebook.com") return undefined;
+    const id = url.pathname.split("/")[2];
+    const fields = url.searchParams.get("fields") ?? "";
+    if (url.pathname.endsWith("/adsets")) return Response.json({ data: [] });
+    if (fields.includes("adset_id")) return Response.json({ adset_id: "2" });
+    return Response.json({ "1": { daily_budget: "500" }, "2": { daily_budget: "1000" } }[id] ?? {});
+  });
+  const tools = shopTools({ store: o.store, env: { ...process.env, META_ACCESS_TOKEN: "m", META_AD_ACCOUNT_ID: "act_1" }, loaded: o.loaded, models: o.models, fetch });
+  const save = tools.find((t) => t.name === "save_product")!;
+  const refund = tools.find((t) => t.name === "refund_order")!;
+  const ads = tools.find((t) => t.name === "meta_ads_set_status")!;
   const cfg = (c: Partial<ShopaConfig>) => ({ ...DEFAULT_CONFIG, ...c });
 
   assert.equal((await gate(save, {}, cfg({ autonomy: "observe" }), o.store)).allow, false);
   assert.equal((await gate(save, {}, cfg({ autonomy: "assist" }), o.store)).allow, true);
-  assert.equal((await gate(refund, { id: "x", amount: 100 }, cfg({ autonomy: "assist" }), o.store)).allow, false);
+  assert.equal((await gate(ads, { object_id: "1", status: "ACTIVE" }, cfg({ autonomy: "assist" }), o.store)).allow, false);
 
   const auto = cfg({ autonomy: "auto", budget: { maxPerAction: 5000, maxPerDay: 6000 } });
-  assert.equal((await gate(refund, { id: "x", amount: 4000 }, auto, o.store)).allow, true);
-  assert.equal((await gate(refund, { id: "x", amount: 9000 }, auto, o.store)).allow, false, "over per-action cap");
+  assert.equal((await gate(refund, { id: "x", amount: 100 }, auto, o.store)).allow, false, "refunds always go to the owner");
+  assert.equal((await gate(ads, { object_id: "1", status: "ACTIVE", days: 7 }, auto, o.store)).allow, true, "3500 is within budget");
+  assert.equal((await gate(ads, { object_id: "3", status: "ACTIVE", days: 7 }, auto, o.store)).allow, false, "7000 (the ad's real ad set budget) is over the per-action cap");
   await o.store.event("spend", "earlier", { amount: 4000 });
-  assert.equal((await gate(refund, { id: "x", amount: 3000 }, auto, o.store)).allow, false, "over daily cap");
+  assert.equal((await gate(ads, { object_id: "1", status: "ACTIVE", days: 7 }, auto, o.store)).allow, false, "over daily cap");
   assert.equal((await gate(ads, { object_id: "1", status: "PAUSED" }, auto, o.store)).allow, true, "pausing is free");
   assert.equal((await gate(save, {}, cfg({ autonomy: "auto", alwaysAsk: ["save_product"] }), o.store)).allow, false);
 
@@ -123,6 +135,41 @@ test("policy: observe blocks writes; auto allows spend within budget and asks ab
   await gate(refund, { id: "y", amount: 1 }, cfg({}), o.store);
   const pending = (await admin("GET", "/approvals?status=pending")).filter((a: any) => a.args.includes('"y"'));
   assert.equal(pending.length, 1);
+});
+
+test("the store enforces approvals: the agent can't approve itself or move money alone, and each approval runs once", async () => {
+  const p = await seedTee();
+  const c: any = await (await fetch(`${STORE}/api/checkout`, { method: "POST", body: JSON.stringify({ items: [{ variant_id: p.variants[0].id, quantity: 1 }], country: "AU" }) })).json();
+  const order = await admin("GET", `/orders/${c.order_id}`);
+  await env.DB.prepare("UPDATE orders SET status = 'fulfilling', stripe_payment_intent = 'pi_9', total = 5900 WHERE id = ?").bind(order.id).run();
+
+  // Straight to the store with the agent token: refused.
+  await assert.rejects(o.store.post(`/orders/${order.id}/refund`, { amount: 500 }), /needs the owner's approval/);
+  await assert.rejects(o.store.put("/settings/shop", { value: { shipping: [{ id: "x", name: "Free", amount: 0, countries: ["*"] }] } }), /needs the owner's approval/);
+
+  // Through the queue: the agent can ask but not approve.
+  const refund = o.tools.find((t) => t.name === "refund_order")!;
+  await gate(refund, { id: order.id, amount: 500 }, DEFAULT_CONFIG, o.store);
+  const [a] = await admin("GET", "/approvals?status=pending");
+  await assert.rejects(o.store.post(`/approvals/${a.id}`, { status: "approved" }), /only the owner/);
+  await assert.rejects(o.store.post(`/approvals/${a.id}/claim`), /not approved/);
+  assert.equal(net.calls.filter((x) => x.url.endsWith("/v1/refunds")).length, 0);
+
+  // The owner approves; two overlapping runners execute it once, with the approval as the Stripe key.
+  await admin("POST", `/approvals/${a.id}`, { status: "approved" });
+  await Promise.all([runApproved(o.tools, o.store), runApproved(o.tools, o.store)]);
+  const refunds = net.calls.filter((x) => x.url.endsWith("/v1/refunds"));
+  assert.equal(refunds.length, 1);
+  assert.equal(refunds[0].headers["idempotency-key"], `refund-${a.id}`);
+  assert.equal((await admin("GET", `/approvals?status=executed`)).length, 1);
+
+  // An approval for one refund can't be reused for a bigger one.
+  await env.DB.prepare("UPDATE approvals SET status = 'executing' WHERE id = ?").bind(a.id).run();
+  const res = await fetch(`${STORE}/api/admin/orders/${order.id}/refund`, { method: "POST", headers: { Authorization: `Bearer ${AGENT}`, "X-Shopa-Approval": a.id }, body: JSON.stringify({ amount: 5000 }) });
+  assert.equal(res.status, 403);
+
+  // Currency can't change under existing prices, whoever asks.
+  assert.match((await admin("PUT", "/settings/shop", { value: { currency: "USD" } })).error, /currency can't change/);
 });
 
 test("autopilot runs due routines once and records when", async () => {
@@ -178,7 +225,7 @@ test("Shopify + Printful migration keeps handles, prices, images and print files
       });
     return undefined;
   });
-  const store = new StoreClient(STORE, ADMIN);
+  const store = new StoreClient(STORE, AGENT); // the harness runs as the agent, like in production
   const report = await importShopify(store, { domain: "old.test", currency: "AUD" });
   assert.equal(report.products, 2);
   assert.equal(report.images, 2);

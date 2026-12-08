@@ -47,6 +47,7 @@ export function r2(): R2Like & { objects: Map<string, { data: Uint8Array; type?:
 
 export const STORE = "https://shop.test";
 export const ADMIN = "test-admin-token";
+export const AGENT = "test-agent-token";
 
 export function makeEnv(over: Partial<Env> = {}): Env {
   return {
@@ -56,6 +57,7 @@ export function makeEnv(over: Partial<Env> = {}): Env {
     CURRENCY: "AUD",
     PUBLIC_URL: STORE,
     ADMIN_TOKEN: ADMIN,
+    AGENT_TOKEN: AGENT,
     STRIPE_SECRET_KEY: "sk_test_x",
     STRIPE_WEBHOOK_SECRET: "whsec_test",
     PRINTFUL_TOKEN: "pf_test",

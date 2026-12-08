@@ -85,8 +85,11 @@ async function main() {
 
   if (cmd === "setup") return setup(loaded, rest);
 
-  const token = process.env.SHOPA_ADMIN_TOKEN;
-  if (!token) throw new Error("Set SHOPA_ADMIN_TOKEN (and SHOPA_STORE_URL) in .env. `shopa setup` does this for you.");
+  // The agent uses its own token: the store won't let it approve its own requests or move money
+  // without the owner. SHOPA_ADMIN_TOKEN still works, but gives the agent the owner's powers.
+  const token = process.env.SHOPA_AGENT_TOKEN || process.env.SHOPA_ADMIN_TOKEN;
+  if (!token) throw new Error("Set SHOPA_AGENT_TOKEN (and SHOPA_STORE_URL) in .env. `shopa setup` does this for you.");
+  if (!process.env.SHOPA_AGENT_TOKEN) out("⚠ No SHOPA_AGENT_TOKEN: the agent is using the owner token, so approvals aren't enforced by the store. Run `shopa setup`.\n");
   const store = new StoreClient(loaded.config.storeUrl, token);
   const ctx = { store, env: process.env, loaded, models, fetch };
   const mcp = await connectMcp(loaded.config.mcpServers, (s) => out(`${s}\n`));

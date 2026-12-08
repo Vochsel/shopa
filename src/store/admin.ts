@@ -13,13 +13,42 @@ const REVENUE_SQL = [...REVENUE_STATUSES, "refunded"].map((s) => `'${s}'`).join(
 const json = (data: unknown, status = 200) => Response.json(data, { status });
 const now = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 
-export function isAdmin(env: Env, req: Request): boolean {
-  if (!env.ADMIN_TOKEN) return false;
+/**
+ * Who is calling. The owner (ADMIN_TOKEN, also the dashboard cookie) can do anything.
+ * The agent (AGENT_TOKEN) can run the shop but can't approve its own requests, and money
+ * endpoints need an owner-approved request it has claimed (see approvalFor).
+ */
+export type Role = "owner" | "agent";
+export function authRole(env: Env, req: Request): Role | null {
   const auth = req.headers.get("authorization") ?? "";
-  if (auth.startsWith("Bearer ") && timingSafeEqual(auth.slice(7), env.ADMIN_TOKEN)) return true;
+  const bearer = auth.startsWith("Bearer ") ? auth.slice(7) : null;
+  if (bearer && env.ADMIN_TOKEN && timingSafeEqual(bearer, env.ADMIN_TOKEN)) return "owner";
+  if (bearer && env.AGENT_TOKEN && timingSafeEqual(bearer, env.AGENT_TOKEN)) return "agent";
   const cookie = /(?:^|;\s*)shopa_admin=([^;]+)/.exec(req.headers.get("cookie") ?? "")?.[1];
-  return !!cookie && timingSafeEqual(decodeURIComponent(cookie), env.ADMIN_TOKEN);
+  if (cookie && env.ADMIN_TOKEN && timingSafeEqual(decodeURIComponent(cookie), env.ADMIN_TOKEN)) return "owner";
+  return null;
 }
+export function isAdmin(env: Env, req: Request): boolean {
+  return authRole(env, req) === "owner";
+}
+
+/** Settings that change what customers are charged. */
+const MONEY_SETTINGS = ["shipping", "automaticTax", "currency"];
+
+/**
+ * The agent may only call a money endpoint while executing an approval the owner granted for
+ * exactly this action. The harness sends the approval id it claimed in X-Shopa-Approval.
+ */
+async function approvalFor(db: Env["DB"], role: Role, req: Request, tool: string, matches: (args: any) => boolean): Promise<{ id?: string; error?: Response }> {
+  if (role === "owner") return {};
+  const aid = req.headers.get("x-shopa-approval");
+  const a = aid ? await first(db, "SELECT * FROM approvals WHERE id = ?", aid) : null;
+  if (!a || a.status !== "executing" || a.tool !== tool || !matches(parseJson(a.args, {}))) {
+    return { error: json({ error: `${tool} needs the owner's approval: request it through the approval queue` }, 403) };
+  }
+  return { id: a.id };
+}
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
 const PRODUCT_FIELDS = ["handle", "title", "description_html", "product_type", "vendor", "status", "seo_title", "seo_description", "source", "position"] as const;
 
@@ -142,7 +171,7 @@ export async function collectionProducts(env: Env, c: any) {
   });
 }
 
-export async function adminApi(env: Env, req: Request, path: string): Promise<Response> {
+export async function adminApi(env: Env, req: Request, path: string, role: Role = "owner"): Promise<Response> {
   const db = env.DB;
   const url = new URL(req.url);
   const m = req.method;
@@ -300,7 +329,10 @@ export async function adminApi(env: Env, req: Request, path: string): Promise<Re
           return json({ ok: true });
         }
         if (m === "POST" && seg[2] === "fulfil") return json(await fulfilOrder(env, order.id));
+        const isThisOrder = (a: any) => String(a?.id) === order.id || String(a?.id) === String(order.number);
         if (m === "POST" && seg[2] === "confirm-pod") {
+          const ok = await approvalFor(db, role, req, "confirm_print_order", isThisOrder);
+          if (ok.error) return ok.error;
           if (!order.pod_order_id || !env.PRINTFUL_TOKEN) return json({ error: "no draft to confirm" }, 400);
           const r = await new Printful(env.PRINTFUL_TOKEN, env.PRINTFUL_STORE_ID).confirmOrder(order.pod_order_id);
           await run(db, "UPDATE orders SET pod_status = ? WHERE id = ?", r.status ?? "pending", order.id);
@@ -313,8 +345,10 @@ export async function adminApi(env: Env, req: Request, path: string): Promise<Re
           const amount = body.amount == null ? undefined : Math.floor(Number(body.amount));
           if (remaining <= 0) return json({ error: "already refunded in full" }, 400);
           if (amount != null && !(amount > 0 && amount <= remaining)) return json({ error: `amount must be between 1 and ${remaining}` }, 400);
-          // Same order + amount + refund state = same key, so a double-run approval refunds once.
-          const key = String(body.idempotency_key ?? `refund-${order.id}-${amount ?? "full"}-${order.refunded_total ?? 0}`);
+          const ok = await approvalFor(db, role, req, "refund_order", (a) => isThisOrder(a) && (a.amount ?? null) === (amount ?? null));
+          if (ok.error) return ok.error;
+          // One refund per approval; otherwise same order + amount + refund state = same key.
+          const key = String(ok.id ? `refund-${ok.id}` : (body.idempotency_key ?? `refund-${order.id}-${amount ?? "full"}-${order.refunded_total ?? 0}`));
           const r = await new Stripe(env.STRIPE_SECRET_KEY).refund(order.stripe_payment_intent, amount, body.reason, key);
           await logEvent(db, "order.refund_requested", `Refund for #${order.number}: ${formatMoney(r.amount, order.currency)}`, { orderId: order.id, refund: r.id }, "agent");
           return json({ ok: true, refund: r.id, amount: r.amount });
@@ -385,8 +419,26 @@ export async function adminApi(env: Env, req: Request, path: string): Promise<Re
           await logEvent(db, "approval.requested", body.summary, { id: aid, tool: body.tool }, "agent");
           return json({ id: aid });
         }
+        if (m === "POST" && seg[1] && seg[2] === "claim") {
+          // approved -> executing, once. Whoever wins runs the action; everyone else skips it.
+          const r = await run(db, "UPDATE approvals SET status = 'executing' WHERE id = ? AND status = 'approved'", seg[1]);
+          return Number(r.meta?.changes ?? 0) === 1 ? json({ ok: true }) : json({ error: "not approved, or already claimed" }, 409);
+        }
         if (m === "POST" && seg[1]) {
-          await run(db, `UPDATE approvals SET status = ?, result = COALESCE(?, result), decided_at = COALESCE(decided_at, ${now}) WHERE id = ?`, body.status, body.result ? JSON.stringify(body.result) : null, seg[1]);
+          // Owner decides pending requests; whoever claimed one reports how it went.
+          const from: Record<string, string[]> =
+            role === "owner" ? { approved: ["pending"], rejected: ["pending"], executed: ["executing", "approved"], failed: ["executing", "approved"] } : { executed: ["executing"], failed: ["executing"] };
+          const allowed = from[body.status];
+          if (!allowed) return json({ error: role === "agent" ? "only the owner can approve or reject" : `bad status ${body.status}` }, 403);
+          const r = await run(
+            db,
+            `UPDATE approvals SET status = ?, result = COALESCE(?, result), decided_at = COALESCE(decided_at, ${now}) WHERE id = ? AND status IN (${allowed.map(() => "?").join(",")})`,
+            body.status,
+            body.result ? JSON.stringify(body.result) : null,
+            seg[1],
+            ...allowed,
+          );
+          if (Number(r.meta?.changes ?? 0) !== 1) return json({ error: "approval is not in a state that allows that" }, 409);
           return json({ ok: true });
         }
         break;
@@ -394,7 +446,18 @@ export async function adminApi(env: Env, req: Request, path: string): Promise<Re
       case "settings": {
         if (m === "GET") return json(seg[1] ? await getSetting(db, seg[1], null) : Object.fromEntries((await all(db, "SELECT key, value FROM settings")).map((r) => [r.key, parseJson(r.value, null)])));
         if (m === "PUT" || m === "POST") {
-          const value = seg[1] === "shop" && body.merge !== false ? { ...(await getSetting(db, "shop", {})), ...(body.value ?? body) } : (body.value ?? body);
+          const before: any = seg[1] === "shop" ? await getSetting(db, "shop", {}) : null;
+          const value = seg[1] === "shop" && body.merge !== false ? { ...before, ...(body.value ?? body) } : (body.value ?? body);
+          if (seg[1] === "shop") {
+            const changed = MONEY_SETTINGS.filter((k) => k in (value ?? {}) && !sameJson(value[k], before?.[k]));
+            if (changed.includes("currency") && (await first(db, "SELECT 1 FROM products LIMIT 1"))) {
+              return json({ error: "currency can't change once products exist: prices are stored without a currency" }, 400);
+            }
+            if (changed.length) {
+              const ok = await approvalFor(db, role, req, "update_money_settings", (a) => MONEY_SETTINGS.every((k) => !(k in (value ?? {})) || !changed.includes(k) || sameJson(a?.changes?.[k], value[k])));
+              if (ok.error) return ok.error;
+            }
+          }
           await setSetting(db, seg[1], value);
           return json({ ok: true, value });
         }

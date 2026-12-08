@@ -1,5 +1,15 @@
 // HTTP client for the store's admin API. The harness only talks to the store through this,
 // so the agent can run anywhere: a laptop, a VPS, a GitHub Action.
+import { AsyncLocalStorage } from "node:async_hooks";
+
+/**
+ * The owner-approved request currently being executed. Requests made inside
+ * `withApproval(id, fn)` carry it in X-Shopa-Approval, which the store requires for
+ * money endpoints (refunds, confirming print orders, shipping/tax settings).
+ */
+const approvalScope = new AsyncLocalStorage<string>();
+export const withApproval = <T>(approvalId: string, fn: () => Promise<T>) => approvalScope.run(approvalId, fn);
+
 export class StoreClient {
   baseUrl: string;
   private token: string;
@@ -12,6 +22,8 @@ export class StoreClient {
 
   async req<T = any>(method: string, path: string, body?: unknown, raw?: { data: ArrayBuffer | Uint8Array; contentType: string }): Promise<T> {
     const headers: Record<string, string> = { Authorization: `Bearer ${this.token}` };
+    const approval = approvalScope.getStore();
+    if (approval) headers["X-Shopa-Approval"] = approval;
     let payload: BodyInit | undefined;
     if (raw) {
       headers["Content-Type"] = raw.contentType;

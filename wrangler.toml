@@ -12,7 +12,7 @@ POD_AUTO_CONFIRM = "false"     # "true" = paid orders go straight to print (char
 # EMAIL_FROM = "Unprompted <orders@unprompted.clothing>"
 # OWNER_EMAIL = "you@example.com"
 
-# Secrets (wrangler secret put NAME): ADMIN_TOKEN, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET,
+# Secrets (wrangler secret put NAME): ADMIN_TOKEN, AGENT_TOKEN, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET,
 # PRINTFUL_TOKEN, PRINTFUL_STORE_ID, PRINTFUL_WEBHOOK_SECRET, RESEND_API_KEY, MEDIA_SIGNING_KEY
 
 [[d1_databases]]

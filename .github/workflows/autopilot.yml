@@ -1,5 +1,5 @@
 # Runs the operator's due routines every hour and carries out approved actions.
-# Needs repository secrets: SHOPA_STORE_URL, SHOPA_ADMIN_TOKEN and at least one model API key.
+# Needs repository secrets: SHOPA_STORE_URL, SHOPA_AGENT_TOKEN (never the owner's SHOPA_ADMIN_TOKEN) and at least one model API key.
 # Subscription logins are meant for interactive use; use API keys here.
 name: autopilot
 on:
@@ -21,7 +21,7 @@ jobs:
       - run: node bin/shopa.js tick ${{ github.event.inputs.routine }}
         env:
           SHOPA_STORE_URL: ${{ secrets.SHOPA_STORE_URL }}
-          SHOPA_ADMIN_TOKEN: ${{ secrets.SHOPA_ADMIN_TOKEN }}
+          SHOPA_AGENT_TOKEN: ${{ secrets.SHOPA_AGENT_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}

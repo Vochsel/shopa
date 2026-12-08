@@ -40,7 +40,8 @@ export interface Env {
   EMAIL_FROM?: string; // "Unprompted <orders@unprompted.clothing>"
   OWNER_EMAIL?: string; // gets approval + failure alerts
   // secrets
-  ADMIN_TOKEN?: string;
+  ADMIN_TOKEN?: string; // the owner: dashboard + full admin API
+  AGENT_TOKEN?: string; // the agent: admin API without approving its own requests
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
   PRINTFUL_TOKEN?: string;

@@ -142,9 +142,25 @@ export function storeTools({ store }: ToolContext) {
       name: "update_shop_settings",
       risk: "write",
       description:
-        "Merge changes into the shop settings. Keys: name, tagline, announcement, locale, theme{bg,fg,muted,accent,font,headingFont}, shipping[{id,name,amount(cents),countries[ISO2 or *],min_days,max_days,free_over}], automaticTax, collectMarketingConsent, social{instagram:url}, nav[{title,url}], footerNav, home{heroTitle,heroText,heroImage,featuredCollection}, analytics{plausibleDomain,metaPixelId}.",
+        "Merge changes into the shop settings. Keys: name, tagline, announcement, locale, theme{bg,fg,muted,accent,font,headingFont}, collectMarketingConsent, social{instagram:url}, nav[{title,url}], footerNav, home{heroTitle,heroText,heroImage,featuredCollection}, analytics{plausibleDomain,metaPixelId}. Shipping rates and tax change what customers pay: use update_money_settings for those.",
       parameters: obj({ changes: unknown({ description: "Object of keys to merge" }) }),
       summarize: (p) => `Update shop settings: ${Object.keys(p.changes ?? {}).join(", ")}`,
+      execute: async (_id, p) => {
+        const money = Object.keys(p.changes ?? {}).filter((k) => ["shipping", "automaticTax", "currency"].includes(k));
+        if (money.length) throw new Error(`${money.join(", ")} change what customers pay: use update_money_settings (goes to the owner)`);
+        const r = await store.put("/settings/shop", { value: p.changes });
+        await store.event("settings.changed", `Changed shop settings: ${Object.keys(p.changes ?? {}).join(", ")}`);
+        return ok(r);
+      },
+    }),
+    tool({
+      name: "update_money_settings",
+      risk: "publish",
+      ownerApproval: true,
+      description:
+        "Change what customers are charged: shipping[{id,name,amount(cents),countries[ISO2 or *],min_days,max_days,free_over}] (replaces the whole list) and/or automaticTax (Stripe Tax on/off). Always goes to the owner for approval. Currency can't change once products exist.",
+      parameters: obj({ changes: unknown({ description: "{ shipping?, automaticTax? }" }) }),
+      summarize: (p) => `Change ${Object.keys(p.changes ?? {}).join(" and ")}: ${JSON.stringify(p.changes).slice(0, 200)}`,
       execute: async (_id, p) => {
         const r = await store.put("/settings/shop", { value: p.changes });
         await store.event("settings.changed", `Changed shop settings: ${Object.keys(p.changes ?? {}).join(", ")}`);
@@ -188,6 +204,7 @@ export function storeTools({ store }: ToolContext) {
     tool({
       name: "confirm_print_order",
       risk: "spend",
+      ownerApproval: true,
       description: "Confirm a Printful draft order so it goes into production. This charges the Printful wallet.",
       parameters: obj({ id: str({ description: "Shop order id or number" }) }),
       cost: async (p: any) => {
@@ -203,6 +220,7 @@ export function storeTools({ store }: ToolContext) {
     tool({
       name: "refund_order",
       risk: "spend",
+      ownerApproval: true,
       description: "Refund an order through Stripe (full, or partial with amount in cents).",
       parameters: obj({ id: str(), amount: opt(int()), reason: opt(oneOf(["requested_by_customer", "duplicate", "fraudulent"])) }),
       cost: async (p: any) => p.amount ?? (await store_get_order(store, p.id).catch(() => null))?.total,
