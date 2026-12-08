@@ -183,7 +183,7 @@ export async function adminApi(env: Env, req: Request, path: string, role: Role 
     switch (seg[0]) {
       case "summary": {
         const sales = (days: number) =>
-          first(db, `SELECT COUNT(*) AS orders, COALESCE(SUM(total - refunded_total),0) AS revenue, COALESCE(SUM(refunded_total),0) AS refunded, COALESCE(SUM(pod_cost),0) AS pod_cost FROM orders WHERE status IN (${REVENUE_SQL}) AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now',?)`, `-${days} days`);
+          first(db, `SELECT COUNT(*) AS orders, COALESCE(SUM(total - refunded_total),0) AS revenue, COALESCE(SUM(refunded_total),0) AS refunded, COALESCE(SUM(pod_cost),0) AS pod_cost FROM orders WHERE status IN (${REVENUE_SQL}) AND COALESCE(livemode, 1) = 1 AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now',?)`, `-${days} days`);
         return json({
           shop: { name: shop.name, currency: shop.currency },
           products: await first(db, "SELECT SUM(status='active') AS active, SUM(status='draft') AS draft FROM products"),
@@ -515,7 +515,7 @@ export async function adminPage(env: Env, req: Request): Promise<Response> {
   const approvals = await all(env.DB, "SELECT * FROM approvals WHERE status = 'pending' ORDER BY created_at");
   const orders = await all(env.DB, "SELECT * FROM orders WHERE status != 'pending' ORDER BY created_at DESC LIMIT 25");
   const events = await all(env.DB, "SELECT * FROM events ORDER BY id DESC LIMIT 40");
-  const s30 = await first(env.DB, `SELECT COUNT(*) AS n, COALESCE(SUM(total - refunded_total),0) AS rev FROM orders WHERE status IN (${REVENUE_SQL}) AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days')`);
+  const s30 = await first(env.DB, `SELECT COUNT(*) AS n, COALESCE(SUM(total - refunded_total),0) AS rev FROM orders WHERE status IN (${REVENUE_SQL}) AND COALESCE(livemode, 1) = 1 AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days')`);
   return html(`<h1>${esc(shop.name)} <small>admin</small></h1>
 <p>Last 30 days: <b>${s30.n}</b> orders, <b>${money(s30.rev)}</b> revenue.</p>
 <h2>Waiting for you (${approvals.length})</h2>

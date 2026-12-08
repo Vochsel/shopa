@@ -1,0 +1,49 @@
+# Deploys the store. Every push to main: tests, then staging (migrations + deploy + smoke test).
+# Production: run this workflow by hand with target=production. Protect the "production"
+# GitHub environment with required reviewers so it waits for an owner's click.
+#
+# Needs: repo variable SHOPA_DEPLOY=on; secrets CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID;
+# variables SHOPA_STAGING_URL and SHOPA_PRODUCTION_URL for the smoke test. Run `shopa setup`
+# (and `shopa setup --env staging`) once locally first and commit the database ids it writes
+# into wrangler.toml. Worker secrets are set by setup and survive deploys.
+name: deploy
+on:
+  push: { branches: [main] }
+  workflow_dispatch:
+    inputs:
+      target: { description: "staging or production", required: true, default: staging, type: choice, options: [staging, production] }
+concurrency: { group: deploy-${{ github.event.inputs.target || 'staging' }}, cancel-in-progress: false }
+jobs:
+  deploy:
+    if: ${{ vars.SHOPA_DEPLOY == 'on' }}
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.target || 'staging' }}
+    env:
+      TARGET: ${{ github.event.inputs.target || 'staging' }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm test && npm run typecheck
+      - name: Migrate and deploy
+        run: |
+          if [ "$TARGET" = production ]; then
+            npx wrangler d1 migrations apply shopa --remote
+            npx wrangler deploy
+          else
+            npx wrangler d1 migrations apply "shopa-$TARGET" --remote --env "$TARGET"
+            npx wrangler deploy --env "$TARGET"
+          fi
+      - name: Smoke test
+        env:
+          URL: ${{ github.event.inputs.target == 'production' && vars.SHOPA_PRODUCTION_URL || vars.SHOPA_STAGING_URL }}
+        run: |
+          [ -n "$URL" ] || { echo "set SHOPA_${TARGET^^}_URL to smoke-test"; exit 0; }
+          for p in / /products.json /sitemap.xml /cart; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$URL$p"); echo "$p $code"; [ "$code" = 200 ] || exit 1
+          done
+          # Webhook endpoint is up and checks signatures (400 = reachable, rejected unsigned).
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$URL/webhooks/stripe" -d '{}'); echo "webhook $code"; [ "$code" = 400 ] || exit 1

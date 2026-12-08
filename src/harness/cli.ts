@@ -25,7 +25,8 @@ const HELP = `shopa: an AI that runs your online shop
   shopa approvals               list what's waiting for you (approve at <store>/admin)
   shopa import shopify <domain> copy products, images, collections (+ pages/customers with SHOPIFY_ADMIN_TOKEN)
   shopa import printful         copy Printful mapping + print files from the Shopify-linked Printful store
-  shopa setup                   create/update the Cloudflare store (D1, R2, Worker, secrets, Stripe + Printful webhooks)
+  shopa setup [--env staging]   create/update the Cloudflare store (D1, R2, Worker, secrets, Stripe + Printful webhooks)
+                                any command takes --env <name> to use .env.<name> and [env.<name>]
 
 Flags: --model provider/id   --autonomy observe|assist|auto   --quiet`;
 
@@ -41,6 +42,8 @@ async function main() {
   const args = process.argv.slice(2);
   const model = flag(args, "model");
   const autonomy = flag(args, "autonomy");
+  const envName = flag(args, "env");
+  if (envName) process.env.SHOPA_ENV = envName;
   const quiet = args.includes("--quiet") ? (args.splice(args.indexOf("--quiet"), 1), true) : false;
   const [cmd, ...rest] = args;
   if (!cmd || cmd === "help" || cmd === "--help") return console.log(HELP);

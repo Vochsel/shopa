@@ -66,10 +66,14 @@ export interface Loaded {
   config: ShopaConfig;
   brief: string;
   env: NodeJS.ProcessEnv;
+  /** "production" (default) or e.g. "staging": picks `.env.<name>` and `[env.<name>]` in wrangler.toml. */
+  envName?: string;
 }
 
-export function loadConfig(root = process.cwd()): Loaded {
-  for (const f of [".env", ".env.local"]) {
+export function loadConfig(root = process.cwd(), envName = process.env.SHOPA_ENV): Loaded {
+  // First file to set a variable wins: the environment's own file, then local overrides, then .env.
+  const named = envName && envName !== "production" ? [`.env.${envName}`] : [];
+  for (const f of [...named, ".env.local", ".env"]) {
     const p = resolve(root, f);
     if (existsSync(p)) process.loadEnvFile(p);
   }
@@ -80,7 +84,7 @@ export function loadConfig(root = process.cwd()): Loaded {
   if (process.env.SHOPA_AUTONOMY) config.autonomy = process.env.SHOPA_AUTONOMY as Autonomy;
   const briefPath = resolve(root, config.brief);
   const brief = existsSync(briefPath) ? readFileSync(briefPath, "utf8") : "";
-  return { root, config, brief, env: process.env };
+  return { root, config, brief, env: process.env, envName: envName || "production" };
 }
 
 export function everyToMs(every: string): number {
