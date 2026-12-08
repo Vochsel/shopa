@@ -257,7 +257,8 @@ async function markPaid(env: Env, session: any) {
       `INSERT INTO customers (email, name, accepts_marketing, orders_count, total_spent, country, source, unsubscribe_token)
        VALUES (?, ?, ?, 1, ?, ?, 'checkout', ?)
        ON CONFLICT(email) DO UPDATE SET orders_count = orders_count + 1, total_spent = total_spent + excluded.total_spent,
-         accepts_marketing = MAX(accepts_marketing, excluded.accepts_marketing), name = COALESCE(customers.name, excluded.name)`,
+         accepts_marketing = MAX(accepts_marketing, excluded.accepts_marketing), name = COALESCE(customers.name, excluded.name),
+         unsubscribed_at = CASE WHEN excluded.accepts_marketing = 1 THEN NULL ELSE customers.unsubscribed_at END`,
       email,
       details.name ?? null,
       optIn,

@@ -10,6 +10,8 @@ export interface PageMeta {
   image?: string;
   canonical?: string;
   jsonLd?: unknown;
+  /** Checkout success: fire the Purchase conversion. value in minor units. */
+  purchase?: { id: string; value: number; currency: string };
   noindex?: boolean;
 }
 
@@ -18,6 +20,30 @@ const css = (v: unknown) => String(v ?? "").replace(/[<>{};\\]/g, "");
 
 export const mediaUrl = (key: string) => `/media/${key.split("/").map(encodeURIComponent).join("/")}`;
 const abs = (base: string, path: string) => (path.startsWith("http") ? path : `${base.replace(/\/$/, "")}${path}`);
+
+/**
+ * Meta pixel and Google tag from settings. IDs are validated before they go into a script, and
+ * the checkout success page sends Purchase with the order id as the dedup key (eventID /
+ * transaction_id) so a refresh doesn't count twice and a later Conversions API event can match it.
+ */
+function trackingTags(a: NonNullable<ShopSettings["analytics"]>, meta: PageMeta): string {
+  const pixel = /^\d{5,20}$/.test(String(a.metaPixelId ?? "")) ? String(a.metaPixelId) : null;
+  const gtag = /^(G|AW|GT)-[A-Z0-9]{4,20}$/i.test(String(a.googleTagId ?? "")) ? String(a.googleTagId) : null;
+  const p = meta.purchase;
+  const value = p ? (p.value / 100).toFixed(2) : "";
+  const js = (v: unknown) => JSON.stringify(v).replace(/</g, "\\u003c");
+  let out = "";
+  if (pixel) {
+    out += `<script>!function(f,b,e,v,n,t,s){if(f.fbq)return;n=f.fbq=function(){n.callMethod?n.callMethod.apply(n,arguments):n.queue.push(arguments)};if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version='2.0';n.queue=[];t=b.createElement(e);t.async=!0;t.src=v;s=b.getElementsByTagName(e)[0];s.parentNode.insertBefore(t,s)}(window,document,'script','https://connect.facebook.net/en_US/fbevents.js');
+fbq('init',${js(pixel)});fbq('track','PageView');${p ? `fbq('track','Purchase',{value:${value},currency:${js(p.currency)}},{eventID:${js(p.id)}});` : ""}</script>`;
+  }
+  if (gtag) {
+    out += `<script async src="https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(gtag)}"></script><script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments)}gtag('js',new Date());gtag('config',${js(gtag)});${
+      p ? `gtag('event','purchase',{transaction_id:${js(p.id)},value:${value},currency:${js(p.currency)}});` : ""
+    }</script>`;
+  }
+  return out;
+}
 
 export function layout(shop: ShopSettings, baseUrl: string, meta: PageMeta, body: string): string {
   const t = shop.theme;
@@ -39,6 +65,7 @@ ${desc ? `<meta property="og:description" content="${esc(desc)}">` : ""}
 ${meta.image ? `<meta property="og:image" content="${esc(abs(baseUrl, meta.image))}"><meta name="twitter:card" content="summary_large_image">` : ""}
 ${meta.jsonLd ? `<script type="application/ld+json">${JSON.stringify(meta.jsonLd).replace(/</g, "\\u003c")}</script>` : ""}
 ${a.plausibleDomain ? `<script defer data-domain="${esc(a.plausibleDomain)}" src="https://plausible.io/js/script.js"></script>` : ""}
+${trackingTags(a, meta)}
 <style>
 :root{--bg:${css(t.bg)};--fg:${css(t.fg)};--muted:${css(t.muted)};--accent:${css(t.accent)};--font:${css(t.font)};--hfont:${css(t.headingFont)}}
 *{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
@@ -87,6 +114,8 @@ ${shop.announcement ? `<div class="bar">${esc(shop.announcement)}</div>` : ""}
 </header>
 <main>${body}</main>
 <footer class="site">
+  <form data-subscribe style="margin-bottom:16px"><label>Get new designs by email <input type="email" name="email" required placeholder="you@example.com" autocomplete="email"></label><input name="website" tabindex="-1" autocomplete="off" style="position:absolute;left:-9999px" aria-hidden="true"> <button class="btn">Subscribe</button> <span class="muted" data-subscribe-msg></span></form>
+  <script>document.querySelector("[data-subscribe]").onsubmit=async e=>{e.preventDefault();const f=e.target,m=f.querySelector("[data-subscribe-msg]");const r=await fetch("/api/subscribe",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({email:f.email.value,website:f.website.value})}).then(r=>r.json()).catch(()=>({error:"Network error"}));m.textContent=r.message||r.error||""}</script>
   <div>${shop.footerNav.map((n) => `<a href="${esc(n.url)}">${esc(n.title)}</a>`).join("")}</div>
   <div>© ${new Date().getUTCFullYear()} ${esc(shop.name)}${Object.entries(shop.social)
     .map(([k, v]) => ` · <a href="${esc(v)}" rel="me">${esc(k)}</a>`)
